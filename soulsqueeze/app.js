@@ -146,6 +146,15 @@
   var faceEl = document.getElementById('face');
   function setFace(name) { faceEl.textContent = FACE[name] || FACE.neutral; faceEl.className = 'face ' + name; }
 
+  // ============ 轻量 toast（非阻塞，统一承接前置条件提示）============
+  var toastEl = document.createElement('div'); toastEl.id = 'ss-toast'; document.body.appendChild(toastEl);
+  var toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg; toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1900);
+  }
+
   // ============ ASMR 音效（合成，无需素材）============
   var actx = null, noiseBuf = null, lastSnd = 0;
   function ensureAudio() {
@@ -255,6 +264,8 @@
 
   // ============ 设定集卡片 UI ============
   function showCard() {
+    // 前置条件：没捏过就没有可解读的形状 —— 友好拦截，避免生成「0% / 0 道褶皱」这类自相矛盾的文案
+    if (state.strokes === 0) { toast('还没捏呢～先把它戳两下，再生成设定集'); return; }
     var btn = document.getElementById('genBtn');
     btn.disabled = true; btn.textContent = '生成中…';
     generatePersona().then(function (p) {
@@ -332,7 +343,7 @@
   function downloadURL(url, name) { var a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
 
   function shareCard() {
-    if (!lastPersona) { alert('先点「生成设定集」再分享～'); return; }
+    if (!lastPersona) { toast('先点「生成设定集」，再来分享～'); return; }
     buildShareCard().then(function (cv) { if (cv) downloadURL(cv.toDataURL('image/png'), 'soulsqueeze_' + Date.now() + '.png'); });
   }
 

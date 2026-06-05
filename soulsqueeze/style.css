@@ -54,3 +54,6 @@ body{
 .card-ing{margin:0;padding-left:18px;color:#d8d2f0;font-size:14px;line-height:1.9}
 .card-comment{color:#efeaff;font-size:15px;line-height:1.8;margin:6px 0 0;background:#100d18;border:1px solid #241f38;border-radius:12px;padding:12px 14px}
 .card-meta{display:flex;justify-content:space-between;color:var(--sub);font-size:12px;margin-top:14px}
+
+#ss-toast{position:fixed;left:50%;bottom:96px;transform:translate(-50%,12px);background:rgba(28,24,46,.96);color:var(--ink);border:1px solid #2c2742;padding:11px 18px;border-radius:999px;font-size:14px;box-shadow:0 12px 34px -12px #000;opacity:0;pointer-events:none;transition:.22s;z-index:40;white-space:nowrap}
+#ss-toast.show{opacity:1;transform:translate(-50%,0)}
