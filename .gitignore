@@ -2,6 +2,11 @@
 _extract_pdf.py
 _soulsqueeze_prd.txt
 
+# e2e / playwright 产物与测试快照
+.playwright-mcp/
+smoke-*.png
+smoke-*.stl
+
 # worktrees
 .worktrees/
 
