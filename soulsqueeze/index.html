@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SoulSqueeze · 噗叽捏捏（雏形）</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">SoulSqueeze<span>· 噗叽捏捏</span></div>
+    <div class="tag">捏不准就是重点 · 落手即定 · No&nbsp;Undo</div>
+  </header>
+
+  <!-- ① 选心情 -->
+  <nav id="moodBar" class="moodbar"></nav>
+
+  <!-- ②③ 舞台：果冻球 + 会变的脸 -->
+  <main id="stage" class="stage">
+    <div id="face" class="face neutral">•‿•</div>
+    <div class="hint">左键拖拽 = 戳一个坑 ｜ 按住 <b>Shift</b> 拖拽 = 往外拉 ｜ 松手会 Duang 一下定形</div>
+  </main>
+
+  <!-- 工具条 -->
+  <div class="tools">
+    <button id="modeBtn" class="chip">模式：戳 ●</button>
+    <button id="muteBtn" class="chip">🔊 音效</button>
+    <button id="resetBtn" class="chip">↺ 再捏一个</button>
+  </div>
+
+  <!-- 主行动 -->
+  <div class="actions">
+    <button id="genBtn" class="btn primary">生成设定集</button>
+    <button id="shareBtn" class="btn">分享卡</button>
+    <button id="stlBtn" class="btn">下载 3D 打印文件</button>
+  </div>
+
+  <!-- 设定集卡片 -->
+  <div id="cardModal" class="modal">
+    <div class="card">
+      <button id="cardClose" class="card-close">✕</button>
+      <div class="card-kicker">这一刻的你，是一只</div>
+      <h2 id="cardName" class="card-name">—</h2>
+      <div class="card-sec">成分表</div>
+      <ul id="cardIngredients" class="card-ing"></ul>
+      <div class="card-sec">AI 治愈评语</div>
+      <p id="cardComment" class="card-comment">—</p>
+      <div class="card-meta">
+        <span id="cardStyle"></span>
+        <span id="cardFeat"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局配置：想接“能看图的 AI”，把 aiEndpoint 填上（见 README） -->
+  <script>
+    window.SOULSQUEEZE_CONFIG = {
+      aiEndpoint: '' // 留空=本地离线生成（也能 demo）。填上你的后端中转地址即走真·视觉大模型。
+    };
+  </script>
+  <script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# scratch / 临时
+_extract_pdf.py
+_soulsqueeze_prd.txt
+
+# worktrees
+.worktrees/
+
+# deps / build
+node_modules/
+dist/
+
+# os / editor
+.DS_Store
+Thumbs.db
+*.log

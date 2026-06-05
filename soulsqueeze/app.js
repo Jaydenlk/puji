@@ -1,0 +1,410 @@
+/* SoulSqueeze 噗叽捏捏 — 雏形 prototype
+ * 三块最容易翻车的：① 鼠标底线版闭环  ② 果冻球  ③ 分享卡
+ * 依赖全局 THREE（index.html 用普通 <script> 引 r128）。纯 classic script，可直接双击打开。
+ */
+(function () {
+  'use strict';
+
+  // ============ 心情 → 颜色 / 意象 ============
+  var MOODS = {
+    '内耗': { color: 0x9b8cff, words: ['麻薯', '团子', '毛球', '云朵'], adj: ['塌房的', '纠结的', '硬撑的'] },
+    'emo':  { color: 0x6c7bff, words: ['雨滴', '深海鱼', '夜灯', '布丁'], adj: ['潮湿的', '深夜的', '发蔫的'] },
+    '焦虑': { color: 0xff8e6e, words: ['气球', '弹簧', '闹钟', '汽水'], adj: ['打鼓的', '满电的', '坐不住的'] },
+    '疲惫': { color: 0x8aa0b6, words: ['抱枕', '海绵', '懒虫', '泡芙'], adj: ['没电的', '软趴趴的', '想躺平的'] },
+    '平静': { color: 0x7fd1c1, words: ['汤圆', '月亮', '苔球', '奶冻'], adj: ['温吞的', '圆乎乎的', '刚刚好的'] },
+    '开心': { color: 0xffd166, words: ['橘子', '太阳', '跳跳糖', '蛋黄'], adj: ['冒泡的', '发光的', '蹦跶的'] },
+    '麻了': { color: 0xb0b0b8, words: ['石头', '咸鱼', '面团', '土豆'], adj: ['佛系的', '面无表情的', '咸咸的'] },
+    '委屈': { color: 0xff9fc4, words: ['草莓', '水母', '棉花糖', '桃子'], adj: ['泪汪汪的', '软软的', '需要抱抱的'] }
+  };
+  var STYLES = ['毒舌', '呆萌', '丧丧', '中二', '慈祥长辈'];
+  var FACE = { neutral: '•‿•', press: '•⌓•', squish: '>﹏<', stretch: '⊙▱⊙', wobble: '＾▿＾' };
+
+  var state = {
+    mood: '内耗', mode: 'dent', muted: false,
+    pressing: false, strokes: 0, lastInteract: 0,
+    jiggleT: 999, jiggleAmp: 0, R: 1, lastImage: null
+  };
+  var lastPersona = null;
+
+  function now() { return performance.now(); }
+  function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+
+  // ============ THREE 基础 ============
+  var stage = document.getElementById('stage');
+  var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  stage.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  var camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+  camera.position.set(0, 0, 4.6);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x404060, 0.5));
+  var keyL = new THREE.PointLight(0xffffff, 0.9); keyL.position.set(3, 4, 3); scene.add(keyL);
+  var rimL = new THREE.PointLight(0x88bbff, 0.7); rimL.position.set(-4, -2, 2); scene.add(rimL);
+  var warmL = new THREE.PointLight(0xffd0a0, 0.5); warmL.position.set(0, -3, 4); scene.add(warmL);
+
+  // ============ ② 果冻球（indexed 球体 → 平滑法线）============
+  var geo = new THREE.SphereGeometry(state.R, 96, 64);
+  var basePos = Float32Array.from(geo.attributes.position.array); // 原始位置：reset / 特征计算用
+  var material = new THREE.MeshPhysicalMaterial({
+    color: MOODS[state.mood].color, roughness: 0.28, metalness: 0.0,
+    clearcoat: 1.0, clearcoatRoughness: 0.18, transparent: true, opacity: 0.96
+  });
+  var ball = new THREE.Mesh(geo, material);
+  scene.add(ball);
+
+  // ============ ④ 输入层抽象（现在=鼠标；以后换摄像头只改这里）============
+  var Input = {
+    xN: 0, yN: 0, active: false,
+    bindMouse: function (el) {
+      var self = this;
+      function toN(e) {
+        var r = el.getBoundingClientRect();
+        self.xN = ((e.clientX - r.left) / r.width) * 2 - 1;
+        self.yN = -(((e.clientY - r.top) / r.height) * 2 - 1);
+      }
+      el.addEventListener('pointerdown', function (e) { toN(e); self.active = true; onPressStart(e); try { el.setPointerCapture(e.pointerId); } catch (x) {} });
+      el.addEventListener('pointermove', function (e) { toN(e); if (self.active) onPressMove(e); });
+      function up() { self.active = false; onPressEnd(); }
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+      el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    }
+    // bindWebcamStub(): TODO 团队接 MediaPipe Hands → 把食指/拇指捏合点写进 xN/yN/active 即可，下面逻辑全不用动
+  };
+
+  var raycaster = new THREE.Raycaster();
+  var ndc = new THREE.Vector2();
+  var tmp = new THREE.Vector3();
+  var _lx = 0, _ly = 0, _lt = 0, lastSpeed = 0;
+
+  function pointerSpeed(e) {
+    var t = now(), dt = Math.max(t - _lt, 1);
+    var dx = e.clientX - _lx, dy = e.clientY - _ly;
+    var v = Math.sqrt(dx * dx + dy * dy) / dt * 16;
+    _lx = e.clientX; _ly = e.clientY; _lt = t; lastSpeed = v;
+    return v;
+  }
+
+  function onPressStart(e) {
+    state.pressing = true; state.strokes++; state.lastInteract = now();
+    _lx = e.clientX; _ly = e.clientY; _lt = now();
+    ensureAudio();
+    deformAtPointer(0.9);
+  }
+  function onPressMove(e) {
+    state.lastInteract = now();
+    var sp = pointerSpeed(e);
+    deformAtPointer(0.6 + Math.min(sp * 0.04, 1.4));
+    setFace(state.mode === 'pull' ? 'stretch' : (sp > 12 ? 'squish' : 'press'));
+    clearTimeout(onPressMove._t);
+    onPressMove._t = setTimeout(function () { setFace('neutral'); }, 220);
+  }
+  function onPressEnd() {
+    state.pressing = false; state.lastInteract = now();
+    state.jiggleT = 0;                                  // 松手 Duang 一下（弹完照样定形，不破 No-Undo）
+    state.jiggleAmp = Math.min(0.12 + lastSpeed * 0.01, 0.32);
+    setFace('wobble');
+    setTimeout(function () { setFace('neutral'); }, 480);
+  }
+
+  // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
+  var MINR = 0.45, MAXR = 1.55;
+  function deformAtPointer(strength) {
+    ndc.set(Input.xN, Input.yN);
+    raycaster.setFromCamera(ndc, camera);
+    var hits = raycaster.intersectObject(ball, false);
+    if (!hits.length) return;
+    var hit = hits[0].point.clone();
+    ball.worldToLocal(hit);
+    var infl = 0.5 * state.R;
+    var step = 0.022 * state.R * strength * (state.mode === 'pull' ? -1 : 1); // dent 向内
+    var pos = geo.attributes.position;
+    for (var i = 0; i < pos.count; i++) {
+      tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+      var d = tmp.distanceTo(hit);
+      if (d >= infl) continue;
+      var falloff = 0.5 * (Math.cos(Math.PI * d / infl) + 1);
+      var len = tmp.length() || 1e-6;
+      var nl = len - step * falloff;
+      if (nl < MINR) nl = MINR; if (nl > MAXR) nl = MAXR;
+      tmp.multiplyScalar(nl / len);
+      pos.setXYZ(i, tmp.x, tmp.y, tmp.z);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    playSquish();
+  }
+
+  // ============ 会变的脸 ============
+  var faceEl = document.getElementById('face');
+  function setFace(name) { faceEl.textContent = FACE[name] || FACE.neutral; faceEl.className = 'face ' + name; }
+
+  // ============ ASMR 音效（合成，无需素材）============
+  var actx = null, noiseBuf = null, lastSnd = 0;
+  function ensureAudio() {
+    if (actx || state.muted) return;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      actx = new AC();
+      var n = Math.floor(actx.sampleRate * 0.3);
+      noiseBuf = actx.createBuffer(1, n, actx.sampleRate);
+      var ch = noiseBuf.getChannelData(0);
+      for (var i = 0; i < n; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    } catch (e) { actx = null; }
+  }
+  function playSquish() {
+    if (!actx || state.muted) return;
+    var t = now(); if (t - lastSnd < 60) return; lastSnd = t;
+    try {
+      var src = actx.createBufferSource(); src.buffer = noiseBuf;
+      src.playbackRate.value = 0.7 + Math.min(lastSpeed * 0.05, 1.6);
+      var lp = actx.createBiquadFilter(); lp.type = 'lowpass';
+      lp.frequency.value = 500 + Math.min(lastSpeed * 60, 2500);
+      var g = actx.createGain(); g.gain.value = Math.min(0.05 + lastSpeed * 0.006, 0.18);
+      src.connect(lp); lp.connect(g); g.connect(actx.destination);
+      src.start();
+    } catch (e) {}
+  }
+
+  // ============ 渲染循环：idle 自转 + 呼吸 + 松手 Duang ============
+  var clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    var dt = clock.getDelta();
+    var idle = (now() - state.lastInteract > 1500) && !state.pressing;
+    if (idle) ball.rotation.y += dt * 0.25;
+    var breathe = 1 + Math.sin(now() * 0.0015) * 0.012;
+    var sy = 1;
+    if (state.jiggleT < 2) {
+      state.jiggleT += dt;
+      sy = 1 + state.jiggleAmp * Math.sin(state.jiggleT * 26) * Math.exp(-state.jiggleT * 7);
+    }
+    var sx = 1 / Math.sqrt(sy);
+    ball.scale.set(breathe * sx, breathe * sy, breathe * sx);
+    faceEl.style.setProperty('--sx', sx.toFixed(3));
+    faceEl.style.setProperty('--sy', sy.toFixed(3));
+    renderer.render(scene, camera);
+  }
+
+  function resize() {
+    var w = stage.clientWidth, h = stage.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+
+  // ============ 特征（让 AI 真的“看见”你捏成什么样）============
+  function computeFeatures() {
+    var pos = geo.attributes.position, maxDev = 0, sx = 0, sy = 0, sz = 0, nn = pos.count;
+    for (var i = 0; i < nn; i++) {
+      var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      var r = Math.sqrt(x * x + y * y + z * z);
+      var dev = Math.abs(r - state.R) / state.R;
+      if (dev > maxDev) maxDev = dev;
+      sx += x; sy += y; sz += z;
+    }
+    var com = Math.sqrt(sx * sx + sy * sy + sz * sz) / nn / state.R; // 质心偏移 ≈ 非对称度
+    return { deform: +maxDev.toFixed(2), asym: +com.toFixed(3), strokes: state.strokes };
+  }
+
+  // ============ ① AI 设定集（离线生成 + 真·视觉 AI 钩子）============
+  function generatePersona() {
+    var f = computeFeatures();
+    var image = renderer.domElement.toDataURL('image/png');
+    state.lastImage = image;
+    var cfg = window.SOULSQUEEZE_CONFIG || {};
+    if (cfg.aiEndpoint) {
+      // 真·能看图的 AI：把截图+特征发给你的后端中转（避免浏览器直连泄露 key / CORS）
+      return fetch(cfg.aiEndpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mood: state.mood, features: f, image: image })
+      }).then(function (r) { return r.json(); })
+        .then(function (d) { return d && d.name ? assign(d, f) : assign(offlinePersona(f), f); })
+        .catch(function (e) { console.warn('AI endpoint 失败，回退离线生成', e); return assign(offlinePersona(f), f); });
+    }
+    return Promise.resolve(assign(offlinePersona(f), f));
+  }
+  function assign(p, f) { p._features = f; return p; }
+
+  function offlinePersona(f) {
+    var m = MOODS[state.mood];
+    var name = pick(m.adj) + pick(m.words);
+    var ing = [
+      Math.round(f.deform * 100) + '% 没说出口的「我没事」',
+      f.strokes + ' 道反复纠结捏出的褶皱',
+      f.asym > 0.12 ? '1 边没藏住的、歪掉的体面' : '勉强维持住的对称感',
+      '1 撮在「' + state.mood + '」里硬挤出来的可爱'
+    ];
+    var style = pick(STYLES);
+    var C = {
+      '毒舌': '捏成这样还想要个好名字？行吧，就叫「' + name + '」。歪是歪了点，但起码是你亲手歪的，比那些完美得没灵魂的强多了。',
+      '呆萌': '哇…它叫「' + name + '」！虽然坑坑洼洼，但它超努力地在当一个圆。它说今天也辛苦你啦，要乖乖被抱一下。',
+      '丧丧': '「' + name + '」。捏得乱七八糟，跟今天差不多。不过没关系，丑也是活着的证据，明天还丑，那就明天再说。',
+      '中二': '觉醒吧——「' + name + '」，承载你今日全部内耗能量的不可逆形体。每一道凹陷，都是你与完美主义交战留下的勋章。',
+      '慈祥长辈': '孩子，这个「' + name + '」捏得挺好。不圆怕什么，人也没谁是圆的。歪一点、缺一块，照样值得被好好喜欢。'
+    };
+    return { name: name, ingredients: ing, comment: C[style], style: style };
+  }
+
+  // ============ 设定集卡片 UI ============
+  function showCard() {
+    var btn = document.getElementById('genBtn');
+    btn.disabled = true; btn.textContent = '生成中…';
+    generatePersona().then(function (p) {
+      btn.disabled = false; btn.textContent = '生成设定集';
+      lastPersona = p;
+      document.getElementById('cardName').textContent = p.name;
+      var ul = document.getElementById('cardIngredients'); ul.innerHTML = '';
+      p.ingredients.forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+      document.getElementById('cardComment').textContent = p.comment;
+      document.getElementById('cardStyle').textContent = p.style ? ('语气 · ' + p.style) : '';
+      document.getElementById('cardFeat').textContent = '变形度 ' + p._features.deform + ' · 褶皱 ' + p._features.strokes + ' · 歪斜 ' + p._features.asym;
+      document.getElementById('cardModal').classList.add('show');
+    });
+  }
+
+  // ============ ③ 分享卡（竖版 9:16，可保存）============
+  function loadImg(src) { return new Promise(function (res) { var i = new Image(); i.onload = function () { res(i); }; i.onerror = function () { res(null); }; i.src = src; }); }
+  function hexStr(c) { return '#' + ('000000' + c.toString(16)).slice(-6); }
+  function hexA(hex, a) { var n = parseInt(hex.slice(1), 16); return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; }
+  function wrapText(ctx, text, x, y, maxW, lh) {
+    var line = '';
+    for (var i = 0; i < text.length; i++) {
+      var t = line + text[i];
+      if (ctx.measureText(t).width > maxW) { ctx.fillText(line, x, y); line = text[i]; y += lh; }
+      else line = t;
+    }
+    if (line) ctx.fillText(line, x, y);
+    return y;
+  }
+  function drawFauxQR(ctx, x, y, s) {
+    ctx.fillStyle = '#fff'; ctx.fillRect(x - 10, y - 10, s + 20, s + 20);
+    var n = 11, cell = s / n; ctx.fillStyle = '#15131f';
+    for (var i = 0; i < n; i++) for (var j = 0; j < n; j++) if (Math.random() > 0.55) ctx.fillRect(x + i * cell, y + j * cell, cell - 1, cell - 1);
+    function finder(fx, fy) {
+      ctx.fillStyle = '#15131f'; ctx.fillRect(fx, fy, cell * 3, cell * 3);
+      ctx.fillStyle = '#fff'; ctx.fillRect(fx + cell * 0.6, fy + cell * 0.6, cell * 1.8, cell * 1.8);
+      ctx.fillStyle = '#15131f'; ctx.fillRect(fx + cell, fy + cell, cell, cell);
+    }
+    finder(x, y); finder(x + cell * (n - 3), y); finder(x, y + cell * (n - 3));
+  }
+
+  function buildShareCard() {
+    if (!lastPersona) return Promise.resolve(null);
+    var W = 1080, H = 1920, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    var ctx = cv.getContext('2d');
+    var col = hexStr(MOODS[state.mood].color);
+    var g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#17141f'); g.addColorStop(1, '#0e0c14');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    var rg = ctx.createRadialGradient(W / 2, 720, 40, W / 2, 720, 640);
+    rg.addColorStop(0, hexA(col, 0.55)); rg.addColorStop(1, hexA(col, 0));
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 52px "PingFang SC",system-ui,sans-serif';
+    ctx.fillText('SoulSqueeze · 噗叽捏捏', W / 2, 140);
+    ctx.fillStyle = col; ctx.font = '600 34px "PingFang SC",system-ui'; ctx.fillText('今日心情 · ' + state.mood, W / 2, 200);
+    return loadImg(state.lastImage).then(function (img) {
+      if (img) { var s = 720; ctx.drawImage(img, (W - s) / 2, 290, s, s); }
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 64px "PingFang SC",system-ui';
+      ctx.fillText(lastPersona.name, W / 2, 1120);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = col; ctx.font = '700 30px "PingFang SC",system-ui'; ctx.fillText('成分表', 150, 1200);
+      ctx.fillStyle = '#cfc9e6'; ctx.font = '30px "PingFang SC",system-ui';
+      var yy = 1200;
+      lastPersona.ingredients.forEach(function (t) { yy += 48; ctx.fillText('· ' + t, 150, yy); });
+      yy += 76; ctx.fillStyle = col; ctx.font = '700 30px "PingFang SC",system-ui'; ctx.fillText('AI 治愈评语', 150, yy);
+      ctx.fillStyle = '#efeaff'; ctx.font = '30px "PingFang SC",system-ui';
+      wrapText(ctx, lastPersona.comment, 150, yy + 52, W - 300, 46);
+      ctx.textAlign = 'center'; ctx.fillStyle = '#7a7490'; ctx.font = '26px system-ui';
+      ctx.fillText('扫码，也捏一个属于你的今天', W / 2, H - 160);
+      drawFauxQR(ctx, W / 2 - 70, H - 130, 140);
+      return cv;
+    });
+  }
+
+  function downloadURL(url, name) { var a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+
+  function shareCard() {
+    if (!lastPersona) { alert('先点「生成设定集」再分享～'); return; }
+    buildShareCard().then(function (cv) { if (cv) downloadURL(cv.toDataURL('image/png'), 'soulsqueeze_' + Date.now() + '.png'); });
+  }
+
+  // ============ STL 导出（自写 ASCII，含防穿心夹紧已在形变里做）============
+  function exportSTL() {
+    var oldScale = ball.scale.clone(); ball.scale.set(1, 1, 1);
+    var pos = geo.attributes.position, idx = geo.index, S = 30; // mm 放大
+    var a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    var ab = new THREE.Vector3(), ac = new THREE.Vector3(), nor = new THREE.Vector3();
+    var s = 'solid soulsqueeze\n';
+    function tri(i0, i1, i2) {
+      a.set(pos.getX(i0), pos.getY(i0), pos.getZ(i0));
+      b.set(pos.getX(i1), pos.getY(i1), pos.getZ(i1));
+      c.set(pos.getX(i2), pos.getY(i2), pos.getZ(i2));
+      ab.subVectors(b, a); ac.subVectors(c, a); nor.crossVectors(ab, ac).normalize();
+      s += 'facet normal ' + nor.x + ' ' + nor.y + ' ' + nor.z + '\n outer loop\n';
+      s += '  vertex ' + a.x * S + ' ' + a.y * S + ' ' + a.z * S + '\n';
+      s += '  vertex ' + b.x * S + ' ' + b.y * S + ' ' + b.z * S + '\n';
+      s += '  vertex ' + c.x * S + ' ' + c.y * S + ' ' + c.z * S + '\n';
+      s += ' endloop\nendfacet\n';
+    }
+    if (idx) { for (var i = 0; i < idx.count; i += 3) tri(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2)); }
+    else { for (var j = 0; j < pos.count; j += 3) tri(j, j + 1, j + 2); }
+    s += 'endsolid soulsqueeze\n';
+    ball.scale.copy(oldScale);
+    downloadURL('data:model/stl;charset=utf-8,' + encodeURIComponent(s), 'soulsqueeze_' + Date.now() + '.stl');
+  }
+
+  // ============ 心情条 / 重置 ============
+  function buildMoodBar() {
+    var bar = document.getElementById('moodBar');
+    Object.keys(MOODS).forEach(function (k) {
+      var b = document.createElement('button');
+      b.className = 'mood' + (k === state.mood ? ' on' : ''); b.textContent = k;
+      b.style.setProperty('--mc', hexStr(MOODS[k].color));
+      b.onclick = function () {
+        state.mood = k;
+        Array.prototype.forEach.call(bar.children, function (c) { c.classList.remove('on'); });
+        b.classList.add('on'); material.color.setHex(MOODS[k].color);
+      };
+      bar.appendChild(b);
+    });
+  }
+  function reset() {
+    geo.attributes.position.array.set(basePos); geo.attributes.position.needsUpdate = true;
+    geo.computeVertexNormals(); geo.computeBoundingSphere();
+    state.strokes = 0; state.jiggleT = 999; lastPersona = null; setFace('neutral');
+  }
+
+  // ============ 接线 ============
+  document.getElementById('genBtn').onclick = showCard;
+  document.getElementById('shareBtn').onclick = shareCard;
+  document.getElementById('stlBtn').onclick = exportSTL;
+  document.getElementById('resetBtn').onclick = reset;
+  document.getElementById('modeBtn').onclick = function (e) {
+    state.mode = state.mode === 'dent' ? 'pull' : 'dent';
+    e.target.textContent = state.mode === 'dent' ? '模式：戳 ●' : '模式：拉 ○';
+  };
+  document.getElementById('muteBtn').onclick = function (e) {
+    state.muted = !state.muted; e.target.textContent = state.muted ? '🔇 静音' : '🔊 音效';
+  };
+  document.getElementById('cardClose').onclick = function () { document.getElementById('cardModal').classList.remove('show'); };
+  window.addEventListener('keydown', function (e) { if (e.key === 'Shift') state.mode = 'pull'; });
+  window.addEventListener('keyup', function (e) { if (e.key === 'Shift') state.mode = 'dent'; });
+
+  // 控制台调试/演示用：SS.mess() 随机捏一捏、SS.generate() 出卡片
+  window.SS = {
+    state: state,
+    mess: function (n) { n = n || 16; for (var k = 0; k < n; k++) { Input.xN = Math.random() * 1.2 - 0.6; Input.yN = Math.random() * 1.2 - 0.6; state.strokes++; deformAtPointer(1.0); } },
+    generate: showCard, share: shareCard, stl: exportSTL, reset: reset, features: computeFeatures
+  };
+
+  // 启动
+  buildMoodBar(); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); animate();
+})();
