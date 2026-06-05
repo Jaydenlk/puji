@@ -27,6 +27,7 @@
     <button id="modeBtn" class="chip">模式：戳 ●</button>
     <button id="muteBtn" class="chip">🔊 音效</button>
     <button id="resetBtn" class="chip">↺ 再捏一个</button>
+    <button id="wpOpen" class="chip wp-chip">📷 照片萌物壁纸</button>
   </div>
 
   <!-- 主行动 -->
@@ -53,13 +54,39 @@
     </div>
   </div>
 
-  <!-- 全局配置：想接“能看图的 AI”，把 aiEndpoint 填上（见 README） -->
+  <!-- 📷 照片萌物动态壁纸 模块 -->
+  <div id="wp-panel" class="wp-panel">
+    <div class="wp-head">
+      <div class="wp-title">照片萌物 · 动态壁纸</div>
+      <button id="wp-close" class="wp-x" aria-label="关闭">✕</button>
+    </div>
+    <div class="wp-stage">
+      <canvas id="wp-canvas" class="wp-canvas"></canvas>
+      <div id="wp-empty" class="wp-empty">
+        <div class="wp-empty-emo">🐣</div>
+        <p>传一张照片，把它萌化成<br>会动的动态壁纸</p>
+        <button id="wp-pick" class="btn primary">选择照片</button>
+      </div>
+    </div>
+    <div class="wp-tools">
+      <button id="wp-rechoose" class="chip">↻ 换照片</button>
+      <button id="wp-full" class="chip">⛶ 全屏预览</button>
+    </div>
+    <div class="wp-actions">
+      <button id="wp-download" class="btn primary">下载动态壁纸</button>
+    </div>
+    <input id="wp-file" type="file" accept="image/*" hidden />
+  </div>
+
+  <!-- 全局配置：想接“能看图的 AI”，把对应 endpoint 填上（见 README） -->
   <script>
     window.SOULSQUEEZE_CONFIG = {
-      aiEndpoint: '' // 留空=本地离线生成（也能 demo）。填上你的后端中转地址即走真·视觉大模型。
+      aiEndpoint: '',     // 设定集：能看图的视觉大模型中转
+      stylizeEndpoint: '' // 照片萌物：图片风格化中转（留空=客户端卡通化）
     };
   </script>
   <script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
   <script src="app.js"></script>
+  <script src="wallpaper.js"></script>
 </body>
 </html>
