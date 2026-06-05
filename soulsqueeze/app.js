@@ -25,6 +25,7 @@
     jiggleT: 999, jiggleAmp: 0, R: 1, lastImage: null
   };
   var lastPersona = null;
+  var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   function now() { return performance.now(); }
   function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
@@ -59,47 +60,44 @@
   scene.add(ball);
 
   // ============ ④ 输入层抽象（现在=鼠标；以后换摄像头只改这里）============
+  // 关键 seam：下游只读 Input.xN/yN/active/speed，绝不碰原始事件 —— 接 MediaPipe 时只加一个 provider
   var Input = {
-    xN: 0, yN: 0, active: false,
+    xN: 0, yN: 0, active: false, speed: 0, _t: 0,
+    // 用归一化坐标增量算「像素当量速度」，与设备无关（鼠标 / 摄像头共用同一套下游逻辑）
+    set: function (xN, yN) {
+      var el = renderer.domElement, t = now(), dt = Math.max(t - this._t, 1);
+      var dx = (xN - this.xN) * el.clientWidth / 2, dy = (yN - this.yN) * el.clientHeight / 2;
+      this.speed = Math.sqrt(dx * dx + dy * dy) / dt * 16;
+      this._t = t; this.xN = xN; this.yN = yN;
+    },
     bindMouse: function (el) {
       var self = this;
       function toN(e) {
         var r = el.getBoundingClientRect();
-        self.xN = ((e.clientX - r.left) / r.width) * 2 - 1;
-        self.yN = -(((e.clientY - r.top) / r.height) * 2 - 1);
+        self.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1));
       }
-      el.addEventListener('pointerdown', function (e) { toN(e); self.active = true; onPressStart(e); try { el.setPointerCapture(e.pointerId); } catch (x) {} });
-      el.addEventListener('pointermove', function (e) { toN(e); if (self.active) onPressMove(e); });
+      el.addEventListener('pointerdown', function (e) { toN(e); self.speed = 0; self.active = true; onPressStart(); try { el.setPointerCapture(e.pointerId); } catch (x) {} });
+      el.addEventListener('pointermove', function (e) { toN(e); if (self.active) onPressMove(); });
       function up() { self.active = false; onPressEnd(); }
       el.addEventListener('pointerup', up);
       el.addEventListener('pointercancel', up);
       el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     }
-    // bindWebcamStub(): TODO 团队接 MediaPipe Hands → 把食指/拇指捏合点写进 xN/yN/active 即可，下面逻辑全不用动
+    // bindWebcamStub(): TODO 团队接 MediaPipe Hands → 调 Input.set(xN, yN) + 置 active 即可，下面逻辑全不用动
   };
 
   var raycaster = new THREE.Raycaster();
   var ndc = new THREE.Vector2();
   var tmp = new THREE.Vector3();
-  var _lx = 0, _ly = 0, _lt = 0, lastSpeed = 0;
 
-  function pointerSpeed(e) {
-    var t = now(), dt = Math.max(t - _lt, 1);
-    var dx = e.clientX - _lx, dy = e.clientY - _ly;
-    var v = Math.sqrt(dx * dx + dy * dy) / dt * 16;
-    _lx = e.clientX; _ly = e.clientY; _lt = t; lastSpeed = v;
-    return v;
-  }
-
-  function onPressStart(e) {
+  function onPressStart() {
     state.pressing = true; state.strokes++; state.lastInteract = now();
-    _lx = e.clientX; _ly = e.clientY; _lt = now();
     ensureAudio();
     deformAtPointer(0.9);
   }
-  function onPressMove(e) {
+  function onPressMove() {
     state.lastInteract = now();
-    var sp = pointerSpeed(e);
+    var sp = Input.speed;
     deformAtPointer(0.6 + Math.min(sp * 0.04, 1.4));
     setFace(state.mode === 'pull' ? 'stretch' : (sp > 12 ? 'squish' : 'press'));
     clearTimeout(onPressMove._t);
@@ -108,13 +106,13 @@
   function onPressEnd() {
     state.pressing = false; state.lastInteract = now();
     state.jiggleT = 0;                                  // 松手 Duang 一下（弹完照样定形，不破 No-Undo）
-    state.jiggleAmp = Math.min(0.12 + lastSpeed * 0.01, 0.32);
+    state.jiggleAmp = Math.min(0.12 + Input.speed * 0.01, 0.32);
     setFace('wobble');
     setTimeout(function () { setFace('neutral'); }, 480);
   }
 
   // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
-  var MINR = 0.45, MAXR = 1.55;
+  var MINR = 0.45, MAXR = 1.55, normalsDirty = false;
   function deformAtPointer(strength) {
     ndc.set(Input.xN, Input.yN);
     raycaster.setFromCamera(ndc, camera);
@@ -122,29 +120,40 @@
     if (!hits.length) return;
     var hit = hits[0].point.clone();
     ball.worldToLocal(hit);
-    var infl = 0.5 * state.R;
+    var infl = 0.5 * state.R, inflSq = infl * infl;
     var step = 0.022 * state.R * strength * (state.mode === 'pull' ? -1 : 1); // dent 向内
     var pos = geo.attributes.position;
     for (var i = 0; i < pos.count; i++) {
       tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
-      var d = tmp.distanceTo(hit);
-      if (d >= infl) continue;
-      var falloff = 0.5 * (Math.cos(Math.PI * d / infl) + 1);
+      var d2 = tmp.distanceToSquared(hit);
+      if (d2 >= inflSq) continue;                       // 平方比较，被跳过的多数顶点省一次 sqrt
+      var falloff = 0.5 * (Math.cos(Math.PI * Math.sqrt(d2) / infl) + 1);
       var len = tmp.length() || 1e-6;
-      var nl = len - step * falloff;
-      if (nl < MINR) nl = MINR; if (nl > MAXR) nl = MAXR;
+      var nl = Math.max(MINR, Math.min(MAXR, len - step * falloff));
       tmp.multiplyScalar(nl / len);
       pos.setXYZ(i, tmp.x, tmp.y, tmp.z);
     }
     pos.needsUpdate = true;
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
+    geo.computeBoundingSphere();                        // 包围球随时新鲜（raycast 依赖）；法线重算节流到每帧
+    normalsDirty = true;
     playSquish();
   }
 
   // ============ 会变的脸 ============
   var faceEl = document.getElementById('face');
   function setFace(name) { faceEl.textContent = FACE[name] || FACE.neutral; faceEl.className = 'face ' + name; }
+
+  // ============ 轻量 toast（非阻塞，统一承接前置条件提示）============
+  var toastEl = document.createElement('div'); toastEl.id = 'ss-toast'; document.body.appendChild(toastEl);
+  var toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg; toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1900);
+  }
+
+  // 「分享卡」可用性 = 是否已生成人格（渐进式披露：生成前禁用，暗示「先生成、再分享」的顺序）
+  function syncShare() { document.getElementById('shareBtn').disabled = !lastPersona; }
 
   // ============ ASMR 音效（合成，无需素材）============
   var actx = null, noiseBuf = null, lastSnd = 0;
@@ -164,10 +173,10 @@
     var t = now(); if (t - lastSnd < 60) return; lastSnd = t;
     try {
       var src = actx.createBufferSource(); src.buffer = noiseBuf;
-      src.playbackRate.value = 0.7 + Math.min(lastSpeed * 0.05, 1.6);
+      src.playbackRate.value = 0.7 + Math.min(Input.speed * 0.05, 1.6);
       var lp = actx.createBiquadFilter(); lp.type = 'lowpass';
-      lp.frequency.value = 500 + Math.min(lastSpeed * 60, 2500);
-      var g = actx.createGain(); g.gain.value = Math.min(0.05 + lastSpeed * 0.006, 0.18);
+      lp.frequency.value = 500 + Math.min(Input.speed * 60, 2500);
+      var g = actx.createGain(); g.gain.value = Math.min(0.05 + Input.speed * 0.006, 0.18);
       src.connect(lp); lp.connect(g); g.connect(actx.destination);
       src.start();
     } catch (e) {}
@@ -178,9 +187,10 @@
   function animate() {
     requestAnimationFrame(animate);
     var dt = clock.getDelta();
+    if (normalsDirty) { geo.computeVertexNormals(); normalsDirty = false; }   // 形变后的法线重算，节流到每帧一次
     var idle = (now() - state.lastInteract > 1500) && !state.pressing;
-    if (idle) ball.rotation.y += dt * 0.25;
-    var breathe = 1 + Math.sin(now() * 0.0015) * 0.012;
+    if (idle && !reduceMotion) ball.rotation.y += dt * 0.25;
+    var breathe = reduceMotion ? 1 : 1 + Math.sin(now() * 0.0015) * 0.012;
     var sy = 1;
     if (state.jiggleT < 2) {
       state.jiggleT += dt;
@@ -202,15 +212,15 @@
 
   // ============ 特征（让 AI 真的“看见”你捏成什么样）============
   function computeFeatures() {
-    var pos = geo.attributes.position, maxDev = 0, sx = 0, sy = 0, sz = 0, nn = pos.count;
-    for (var i = 0; i < nn; i++) {
+    var pos = geo.attributes.position, maxDev = 0, sx = 0, sy = 0, sz = 0;
+    for (var i = 0; i < pos.count; i++) {
       var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
       var r = Math.sqrt(x * x + y * y + z * z);
       var dev = Math.abs(r - state.R) / state.R;
       if (dev > maxDev) maxDev = dev;
       sx += x; sy += y; sz += z;
     }
-    var com = Math.sqrt(sx * sx + sy * sy + sz * sz) / nn / state.R; // 质心偏移 ≈ 非对称度
+    var com = Math.sqrt(sx * sx + sy * sy + sz * sz) / pos.count / state.R; // 质心偏移 ≈ 非对称度
     return { deform: +maxDev.toFixed(2), asym: +com.toFixed(3), strokes: state.strokes };
   }
 
@@ -220,18 +230,21 @@
     var image = renderer.domElement.toDataURL('image/png');
     state.lastImage = image;
     var cfg = window.SOULSQUEEZE_CONFIG || {};
+    var p;
     if (cfg.aiEndpoint) {
       // 真·能看图的 AI：把截图+特征发给你的后端中转（避免浏览器直连泄露 key / CORS）
-      return fetch(cfg.aiEndpoint, {
+      p = fetch(cfg.aiEndpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mood: state.mood, features: f, image: image })
       }).then(function (r) { return r.json(); })
-        .then(function (d) { return d && d.name ? assign(d, f) : assign(offlinePersona(f), f); })
-        .catch(function (e) { console.warn('AI endpoint 失败，回退离线生成', e); return assign(offlinePersona(f), f); });
+        .then(function (d) { return d && d.name ? d : offlinePersona(f); })
+        .catch(function (e) { console.warn('AI endpoint 失败，回退离线生成', e); return offlinePersona(f); });
+    } else {
+      p = Promise.resolve(offlinePersona(f));
     }
-    return Promise.resolve(assign(offlinePersona(f), f));
+    // _features 在唯一出口统一附加，任何返回路径都不会漏（showCard 依赖 p._features）
+    return p.then(function (persona) { persona._features = f; return persona; });
   }
-  function assign(p, f) { p._features = f; return p; }
 
   function offlinePersona(f) {
     var m = MOODS[state.mood];
@@ -255,11 +268,13 @@
 
   // ============ 设定集卡片 UI ============
   function showCard() {
+    // 前置条件：没捏过就没有可解读的形状 —— 友好拦截，避免生成「0% / 0 道褶皱」这类自相矛盾的文案
+    if (state.strokes === 0) { toast('还没捏呢～先把它戳两下，再生成设定集'); return; }
     var btn = document.getElementById('genBtn');
     btn.disabled = true; btn.textContent = '生成中…';
     generatePersona().then(function (p) {
       btn.disabled = false; btn.textContent = '生成设定集';
-      lastPersona = p;
+      lastPersona = p; syncShare();
       document.getElementById('cardName').textContent = p.name;
       var ul = document.getElementById('cardIngredients'); ul.innerHTML = '';
       p.ingredients.forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
@@ -332,7 +347,7 @@
   function downloadURL(url, name) { var a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
 
   function shareCard() {
-    if (!lastPersona) { alert('先点「生成设定集」再分享～'); return; }
+    if (!lastPersona) { toast('先点「生成设定集」，再来分享～'); return; }
     buildShareCard().then(function (cv) { if (cv) downloadURL(cv.toDataURL('image/png'), 'soulsqueeze_' + Date.now() + '.png'); });
   }
 
@@ -379,7 +394,7 @@
   function reset() {
     geo.attributes.position.array.set(basePos); geo.attributes.position.needsUpdate = true;
     geo.computeVertexNormals(); geo.computeBoundingSphere();
-    state.strokes = 0; state.jiggleT = 999; lastPersona = null; setFace('neutral');
+    state.strokes = 0; state.jiggleT = 999; lastPersona = null; setFace('neutral'); syncShare();
   }
 
   // ============ 接线 ============
@@ -406,5 +421,5 @@
   };
 
   // 启动
-  buildMoodBar(); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); animate();
+  buildMoodBar(); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); syncShare(); animate();
 })();
