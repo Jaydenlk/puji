@@ -25,6 +25,7 @@
     jiggleT: 999, jiggleAmp: 0, R: 1, lastImage: null
   };
   var lastPersona = null;
+  var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   function now() { return performance.now(); }
   function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
@@ -155,6 +156,9 @@
     toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1900);
   }
 
+  // 「分享卡」可用性 = 是否已生成人格（渐进式披露：生成前禁用，暗示「先生成、再分享」的顺序）
+  function syncShare() { document.getElementById('shareBtn').disabled = !lastPersona; }
+
   // ============ ASMR 音效（合成，无需素材）============
   var actx = null, noiseBuf = null, lastSnd = 0;
   function ensureAudio() {
@@ -188,8 +192,8 @@
     requestAnimationFrame(animate);
     var dt = clock.getDelta();
     var idle = (now() - state.lastInteract > 1500) && !state.pressing;
-    if (idle) ball.rotation.y += dt * 0.25;
-    var breathe = 1 + Math.sin(now() * 0.0015) * 0.012;
+    if (idle && !reduceMotion) ball.rotation.y += dt * 0.25;
+    var breathe = reduceMotion ? 1 : 1 + Math.sin(now() * 0.0015) * 0.012;
     var sy = 1;
     if (state.jiggleT < 2) {
       state.jiggleT += dt;
@@ -270,7 +274,7 @@
     btn.disabled = true; btn.textContent = '生成中…';
     generatePersona().then(function (p) {
       btn.disabled = false; btn.textContent = '生成设定集';
-      lastPersona = p;
+      lastPersona = p; syncShare();
       document.getElementById('cardName').textContent = p.name;
       var ul = document.getElementById('cardIngredients'); ul.innerHTML = '';
       p.ingredients.forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
@@ -390,7 +394,7 @@
   function reset() {
     geo.attributes.position.array.set(basePos); geo.attributes.position.needsUpdate = true;
     geo.computeVertexNormals(); geo.computeBoundingSphere();
-    state.strokes = 0; state.jiggleT = 999; lastPersona = null; setFace('neutral');
+    state.strokes = 0; state.jiggleT = 999; lastPersona = null; setFace('neutral'); syncShare();
   }
 
   // ============ 接线 ============
@@ -417,5 +421,5 @@
   };
 
   // 启动
-  buildMoodBar(); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); animate();
+  buildMoodBar(); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); syncShare(); animate();
 })();
