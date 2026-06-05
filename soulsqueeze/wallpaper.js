@@ -15,16 +15,19 @@
 
   var W = 540, H = 960;                 // 内部分辨率（9:16 手机壁纸）
   canvas.width = W; canvas.height = H;
+  var TAU = Math.PI * 2;
+  var CLIP_MS = 4000;                   // 动态壁纸循环时长（导出 = 录这么久）
 
   var state = {
     photo: null,                        // 卡通化后的图片，作为生物“皮肤”
     theme: { r: 155, g: 140, b: 255 },  // 照片主色
     themeHi: { r: 185, g: 172, b: 255 },// 提亮版（描边/粒子）
     particles: [],
-    raf: 0, t0: 0,
+    raf: 0, t0: 0, lastT: 0,
     pointer: { x: 0.5, y: 0.5 },
     fullscreen: false,
-    recording: false
+    recording: false,
+    bgGrad: null, clockMin: -1, clockTime: '', clockDate: ''
   };
 
   // ---------- 工具 ----------
@@ -32,7 +35,9 @@
   function rgb(c, a) { return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + (a == null ? 1 : a) + ')'; }
   function shade(c, f) { return 'rgb(' + clamp(c.r * (1 + f)) + ',' + clamp(c.g * (1 + f)) + ',' + clamp(c.b * (1 + f)) + ')'; }
   function boost(c) {
-    var mx = Math.max(c.r, c.g, c.b), f = mx > 0 ? Math.min(1.28, 205 / mx) : 1;
+    var mx = Math.max(c.r, c.g, c.b);
+    if (mx === 0) return { r: 155, g: 140, b: 255 };   // 纯黑/全透明照片 → 回落默认主题，避免死黑壁纸
+    var f = Math.min(1.28, 205 / mx);
     return { r: clamp(c.r * f), g: clamp(c.g * f), b: clamp(c.b * f) };
   }
   function dl(url, name) { var a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
@@ -45,7 +50,11 @@
 
   // ---------- 打开 / 关闭（关闭时停循环省电）----------
   function open() { panel.classList.add('show'); ensureLoop(); }
-  function close() { panel.classList.remove('show'); panel.classList.remove('wp-full'); state.fullscreen = false; if (state.raf) { cancelAnimationFrame(state.raf); state.raf = 0; } }
+  function close() {
+    if (state.recording) { toast('壁纸录制中，稍等一下~'); return; }
+    panel.classList.remove('show'); panel.classList.remove('wp-full'); state.fullscreen = false;
+    if (state.raf) { cancelAnimationFrame(state.raf); state.raf = 0; }
+  }
 
   // ---------- 选照片 ----------
   function pickFile() { fileInput.click(); }
@@ -61,12 +70,15 @@
   }
   function loadURL(url, done) {
     var img = new Image();
+    img.crossOrigin = 'anonymous';                 // 防跨域污染 canvas（否则导出会被浏览器拦截）
     img.onload = function () {
       state.theme = dominantColor(img);
       state.themeHi = boost(state.theme);
+      rebuildBg();
       stylize(img).then(function (skin) {
-        state.photo = skin || img;
+        state.photo = skin;
         seedParticles();
+        state.t0 = performance.now();              // 每次换图从动画起点开始，导出可复现
         emptyEl.classList.add('hidden');
         ensureLoop();
         if (done) done();
@@ -101,7 +113,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image: square.toDataURL('image/png') })
       }).then(function (r) { return r.json(); })
-        .then(function (d) { return d && d.image ? loadImg(d.image) : cartoonify(square); })
+        .then(function (d) { return d && d.image ? loadImg(d.image).then(function (im) { return im || cartoonify(square); }) : cartoonify(square); })
         .catch(function () { return cartoonify(square); });
     }
     return Promise.resolve(cartoonify(square));
@@ -123,7 +135,7 @@
   function seedParticles() { state.particles = []; for (var i = 0; i < 26; i++) state.particles.push(newP(Math.random() * H)); }
   function newP(y) {
     return { x: Math.random() * W, y: y == null ? H + 20 : y, r: 3 + Math.random() * 10,
-      sp: 12 + Math.random() * 26, drift: (Math.random() - 0.5) * 18, ph: Math.random() * 6.28, a: 0.2 + Math.random() * 0.4 };
+      sp: 12 + Math.random() * 26, drift: (Math.random() - 0.5) * 18, ph: Math.random() * TAU, a: 0.2 + Math.random() * 0.4 };
   }
   function updateParticles(dt) {
     for (var i = 0; i < state.particles.length; i++) {
@@ -135,28 +147,33 @@
   function drawParticles(mul) {
     for (var i = 0; i < state.particles.length; i++) {
       var p = state.particles[i];
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.2832);
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU);
       ctx.fillStyle = rgb(state.themeHi, p.a * mul * 0.5); ctx.fill();
     }
   }
 
   // ---------- 动画循环 ----------
-  function ensureLoop() { if (!state.raf) { state.t0 = performance.now(); loop(); } }
+  function rebuildBg() {                            // 背景渐变只随主题变，缓存复用，别每帧重建
+    var th = state.theme, g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, shade(th, -0.62)); g.addColorStop(1, shade(th, -0.84));
+    state.bgGrad = g;
+  }
+  function ensureLoop() { if (!state.raf) { var n = performance.now(); if (!state.t0) state.t0 = n; state.lastT = n; loop(); } }
   function loop() {
     state.raf = requestAnimationFrame(loop);
-    draw((performance.now() - state.t0) / 1000);
+    var n = performance.now(), dt = Math.min((n - state.lastT) / 1000, 0.05);
+    state.lastT = n;
+    draw((n - state.t0) / 1000, dt);
   }
-  function draw(t) {
+  function draw(t, dt) {
     var th = state.theme;
-    var bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, shade(th, -0.62)); bg.addColorStop(1, shade(th, -0.84));
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = state.bgGrad; ctx.fillRect(0, 0, W, H);
     var cx = W / 2 + Math.sin(t * 0.6) * 10 + (state.pointer.x - 0.5) * 42;
     var cy = H * 0.46 + Math.sin(t * 0.9) * 8 + (state.pointer.y - 0.5) * 30;
     var glow = ctx.createRadialGradient(cx, cy, 30, cx, cy, W * 0.72);
     glow.addColorStop(0, rgb(th, 0.45)); glow.addColorStop(1, rgb(th, 0));
     ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
-    updateParticles(1 / 60);
+    updateParticles(dt);
     drawParticles(0.6);
     if (state.photo) { drawCreature(t, cx, cy); drawClock(); }
     drawParticles(1);
@@ -181,7 +198,7 @@
     ctx.rotate(Math.sin(t * 0.7) * 0.04);
     // 接地阴影
     ctx.save(); ctx.translate(0, ry + 28); ctx.scale(1, 0.18);
-    ctx.beginPath(); ctx.arc(0, 0, rx * 0.92, 0, 6.2832); ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fill(); ctx.restore();
+    ctx.beginPath(); ctx.arc(0, 0, rx * 0.92, 0, TAU); ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fill(); ctx.restore();
     // 身体 = 照片裁进 squircle
     ctx.save(); blobPath(rx, ry); ctx.clip();
     var s = Math.max(rx, ry) * 2.05; ctx.drawImage(state.photo, -s / 2, -s / 2, s, s);
@@ -191,7 +208,7 @@
     ctx.restore();
     // 描边 + 高光（果冻感）
     blobPath(rx, ry); ctx.lineWidth = 5; ctx.strokeStyle = rgb(state.themeHi, 0.9); ctx.stroke();
-    ctx.beginPath(); ctx.ellipse(-rx * 0.34, -ry * 0.42, rx * 0.16, ry * 0.1, -0.5, 0, 6.2832); ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-rx * 0.34, -ry * 0.42, rx * 0.16, ry * 0.1, -0.5, 0, TAU); ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fill();
     drawFace(t, rx, ry);
     ctx.restore();
   }
@@ -202,22 +219,27 @@
     ctx.beginPath(); ctx.lineWidth = rx * 0.05; ctx.strokeStyle = '#1b1726'; ctx.lineCap = 'round';
     ctx.moveTo(-rx * 0.12, ey + ry * 0.22); ctx.quadraticCurveTo(0, ey + ry * 0.34, rx * 0.12, ey + ry * 0.22); ctx.stroke();
     ctx.fillStyle = 'rgba(255,120,150,0.35)';
-    ctx.beginPath(); ctx.arc(-ex - rx * 0.04, ey + ry * 0.14, rx * 0.08, 0, 6.2832); ctx.fill();
-    ctx.beginPath(); ctx.arc(ex + rx * 0.04, ey + ry * 0.14, rx * 0.08, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.arc(-ex - rx * 0.04, ey + ry * 0.14, rx * 0.08, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(ex + rx * 0.04, ey + ry * 0.14, rx * 0.08, 0, TAU); ctx.fill();
   }
   function eye(x, y, r, blink) {
     ctx.save(); ctx.translate(x, y); ctx.scale(1, blink);
-    ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.2832); ctx.fillStyle = '#1b1726'; ctx.fill();
-    ctx.beginPath(); ctx.arc(r * 0.3, -r * 0.3, r * 0.32, 0, 6.2832); ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fillStyle = '#1b1726'; ctx.fill();
+    ctx.beginPath(); ctx.arc(r * 0.3, -r * 0.3, r * 0.32, 0, TAU); ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fill();
     ctx.restore();
   }
   function drawClock() {
-    var d = new Date(), hh = ('0' + d.getHours()).slice(-2), mm = ('0' + d.getMinutes()).slice(-2);
+    var d = new Date(), m = d.getHours() * 60 + d.getMinutes();
+    if (m !== state.clockMin) {                     // 文案按分钟缓存，避免每帧建字符串
+      state.clockMin = m;
+      state.clockTime = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+      state.clockDate = (d.getMonth() + 1) + '月' + d.getDate() + '日 · 萌物在陪你';
+    }
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,0.96)'; ctx.font = '600 92px system-ui,sans-serif';
-    ctx.fillText(hh + ':' + mm, W / 2, 152);
+    ctx.fillText(state.clockTime, W / 2, 152);
     ctx.fillStyle = 'rgba(255,255,255,0.82)'; ctx.font = '500 30px system-ui,sans-serif';
-    ctx.fillText((d.getMonth() + 1) + '月' + d.getDate() + '日 · 萌物在陪你', W / 2, 198);
+    ctx.fillText(state.clockDate, W / 2, 198);
   }
 
   // ---------- 导出动态壁纸（WebM；不支持则降级静帧）----------
@@ -240,9 +262,11 @@
       state.recording = false; dlBtn.disabled = false; dlBtn.textContent = '下载动态壁纸';
       dl(URL.createObjectURL(new Blob(chunks, { type: mime })), 'soulsqueeze-wallpaper-' + Date.now() + '.webm');
     };
-    state.recording = true; dlBtn.disabled = true; dlBtn.textContent = '录制中… 4s';
-    rec.start();
-    setTimeout(function () { try { rec.stop(); } catch (e) {} }, 4000);
+    ensureLoop();                                  // 录制期间画面必须在动，否则导出空帧/静帧
+    state.recording = true; dlBtn.disabled = true; dlBtn.textContent = '录制中… ' + (CLIP_MS / 1000) + 's';
+    try { rec.start(); }
+    catch (e) { state.recording = false; dlBtn.disabled = false; dlBtn.textContent = '下载动态壁纸'; exportPoster(); return; }
+    setTimeout(function () { try { rec.stop(); } catch (e) {} }, CLIP_MS);
   }
 
   // ---------- 全屏预览（点画面 / ESC 退出）----------
@@ -271,5 +295,6 @@
   dlBtn.onclick = download;
 
   // 调试/演示与 e2e：WP.loadURL(图片地址) 直接喂图
+  rebuildBg();   // 初始背景渐变（开面板未选图时也有底色）
   window.WP = { open: open, close: close, loadURL: function (u) { loadURL(u); }, download: download, state: state };
 })();
