@@ -10,7 +10,7 @@
   var toggleBtn = document.getElementById('gestureBtn');
   var statusEl = document.getElementById('gesture-status');
   var preview = document.getElementById('gesture-preview');
-  if (!video || !toggleBtn) return;
+  if (!video || !toggleBtn) { console.warn('[手势] 缺少 #webcam 或 #gestureBtn，模块未启用'); return; }
 
   // ---------- One-Euro 自适应低通滤波器（静止去抖、运动不滞后）----------
   function LowPass() { this.s = null; }
@@ -27,7 +27,9 @@
     var edx = this.dxf.filter(dx, alpha(this.dcutoff, dt));
     return this.xf.filter(x, alpha(this.minCutoff + this.beta * Math.abs(edx), dt));
   };
+  OneEuro.prototype.reset = function () { this.lastT = null; this.xf.s = null; this.dxf.s = null; };
   var F = { ix: new OneEuro(1.4, 0.012), iy: new OneEuro(1.4, 0.012), tx: new OneEuro(1.4, 0.012), ty: new OneEuro(1.4, 0.012) };
+  function resetFilters() { F.ix.reset(); F.iy.reset(); F.tx.reset(); F.ty.reset(); }
 
   var state = { on: false, hands: null, raf: 0, busy: false, pinching: false, lastLog: 0, last: null };
   var PINCH_ON = 0.055, PINCH_OFF = 0.08;          // 归一化捏合阈值（带迟滞，防抖动误触发）
@@ -35,9 +37,9 @@
   // ---------- 手势处理（纯函数，mock 可直接注入）----------
   function onResults(res) {
     var hand = pickRightHand(res);
-    if (!hand) { if (state.pinching) endPinch(); setStatus('没看到手 ✋'); return; }
+    if (!hand) { if (state.pinching) endPinch(); resetFilters(); setStatus('没看到手 ✋'); return; }
     var idx = hand[8], thb = hand[4];               // INDEX_FINGER_TIP / THUMB_TIP
-    if (!idx || !thb) return;
+    if (!idx || !thb) { if (state.pinching) endPinch(); resetFilters(); setStatus('看不清手指 🖐'); return; }
     var vw = video.videoWidth || 640, vh = video.videoHeight || 480, t = performance.now();
     // 屏幕像素坐标（x 镜像，与预览一致）+ One-Euro 低通滤波
     var ipx = F.ix.filter((1 - idx.x) * vw, t), ipy = F.iy.filter(idx.y * vh, t);
@@ -46,8 +48,7 @@
       state.lastLog = t;
       console.log('[手势] INDEX_TIP (' + ipx.toFixed(0) + ', ' + ipy.toFixed(0) + ')  THUMB_TIP (' + tpx.toFixed(0) + ', ' + tpy.toFixed(0) + ')');
     }
-    var diag = Math.sqrt(vw * vw + vh * vh);
-    var d = Math.sqrt((ipx - tpx) * (ipx - tpx) + (ipy - tpy) * (ipy - tpy)) / diag;
+    var d = Math.hypot(ipx - tpx, ipy - tpy) / Math.hypot(vw, vh);
     // 捏合中点 → #stage 画布 NDC（驱动现有形变）
     var xN = (ipx + tpx) / 2 / vw * 2 - 1, yN = -((ipy + tpy) / 2 / vh * 2 - 1);
     state.last = { ix: ipx, iy: ipy, tx: tpx, ty: tpy, d: d, xN: xN, yN: yN };
@@ -65,7 +66,7 @@
 
   // ---------- 经 app.js 输入 seam 驱动现有「捏」----------
   function ready() { return window.SS && SS.input && SS.press && SS.move && SS.release; }
-  function startPinch(xN, yN) { if (!ready()) return; state.pinching = true; SS.input.set(xN, yN); SS.press(); }
+  function startPinch(xN, yN) { if (!ready()) return; state.pinching = true; SS.input.set(xN, yN); SS.input.speed = 0; SS.press(); }
   function movePinch(xN, yN) { if (!ready()) return; SS.input.set(xN, yN); SS.move(); }
   function endPinch() { state.pinching = false; if (ready()) SS.release(); }
 
@@ -105,6 +106,8 @@
     state.on = false;
     if (state.raf) { cancelAnimationFrame(state.raf); state.raf = 0; }
     if (state.pinching) endPinch();
+    if (state.hands && state.hands.close) { try { state.hands.close(); } catch (e) {} }
+    state.hands = null; resetFilters();
     var s = video.srcObject; if (s && s.getTracks) s.getTracks().forEach(function (tk) { tk.stop(); });
     video.srcObject = null; state.busy = false;
     preview.classList.remove('on'); toggleBtn.classList.remove('on'); toggleBtn.textContent = '✋ 手势控制'; setStatus('');
