@@ -162,4 +162,18 @@ body{
 .tool-chip.on{border-color:var(--accent);color:#fff;background:#231d3a;box-shadow:0 0 14px -4px var(--accent)}
 .hud{position:absolute;left:50%;top:36%;transform:translate(-50%,-12px);pointer-events:none;z-index:8;font-weight:800;font-size:22px;letter-spacing:2px;color:#cfeaff;text-shadow:0 0 10px rgba(127,209,193,.9),0 0 26px rgba(123,108,255,.7);background:rgba(12,16,24,.34);border:1px solid rgba(127,209,193,.45);border-radius:14px;padding:10px 20px;opacity:0;transition:opacity .18s ease,transform .18s ease;backdrop-filter:blur(3px);white-space:nowrap}
 .hud.show{opacity:1;transform:translate(-50%,0)}
-@media (prefers-reduced-motion: reduce){ .hud{transition-duration:.01ms!important} }
+
+/* 🎨 调色板（选画笔时显示） */
+.palette{position:absolute;left:50%;bottom:44px;transform:translate(-50%,8px);display:flex;gap:8px;padding:8px 12px;background:rgba(12,11,18,.72);border:1px solid #2c2742;border-radius:999px;z-index:8;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;backdrop-filter:blur(6px)}
+.palette.show{opacity:1;pointer-events:auto;transform:translate(-50%,0)}
+.swatch{width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.25);cursor:pointer;padding:0;transition:transform .12s,box-shadow .12s,border-color .12s}
+.swatch:hover{transform:scale(1.12)}
+.swatch.on{border-color:#fff;box-shadow:0 0 0 2px var(--accent),0 0 12px -2px #fff}
+
+/* 🔪 切到刻刀：虚拟光标变小刀图案；精修工具用十字鼠标光标 */
+#stage[data-tool="carve"] .gesture-cursor{border-color:transparent;background:transparent;box-shadow:none}
+#stage[data-tool="carve"] .gesture-cursor::before{content:'🔪';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-18deg);font-size:26px;line-height:1;filter:drop-shadow(0 1px 3px rgba(0,0,0,.7))}
+#stage[data-tool="carve"] .gesture-cursor.pinch::before{transform:translate(-50%,-50%) rotate(-18deg) scale(1.18)}
+#stage[data-tool="carve"],#stage[data-tool="smooth"],#stage[data-tool="paint"]{cursor:crosshair}
+
+@media (prefers-reduced-motion: reduce){ .hud,.palette,.swatch{transition-duration:.01ms!important} }

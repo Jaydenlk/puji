@@ -166,12 +166,13 @@
   // ---------- 事件 seam ----------
   SS.onDeform(function (d) {
     if (lastMood !== S.mood) applyArch();                  // 心情切换 → 换萌点风格/主色
-    ev.progress = Math.min(1, ev.progress + 0.003 + Math.min(d.speed, 30) * 0.00022);
     var t = now();
-    if (!reduceMotion && t - ev.lastJuiceT > 36) {         // juice 节流，狂拖也不爆 DOM；减动模式不喷粒子
+    if (!reduceMotion && t - ev.lastJuiceT > 36) {         // juice 始终响应（含上色）；减动模式不喷粒子
       ev.lastJuiceT = t; var p = pxFromN(d.xN, d.yN);
       spray(p.x, p.y, accentColor, 3); glow(p.x, p.y, accentColor);
     }
+    if (d.mode === 'paint') return;                        // 🎨 上色不是塑形：喷点粒子即可，不推进成形度
+    ev.progress = Math.min(1, ev.progress + 0.003 + Math.min(d.speed, 30) * 0.00022);
     expr(d.mode === 'pull' ? 'o' : (d.speed > 12 ? 'squish' : 'smile'));
     bump();
     liveCaption(d);
