@@ -1,6 +1,6 @@
-/* SoulSqueeze · 手势识别控制 模块
- * 摄像头 + MediaPipe Hands → 实时打印食指尖/拇指尖像素坐标（One-Euro 低通滤波去抖）
- * 「双指捏」→ 经 app.js 的输入 seam（SS.input / SS.press/move/release）驱动现有形变。
+/* SoulSqueeze · 手势识别控制 模块（双手）
+ * 摄像头 + MediaPipe Hands（maxNumHands:2）→ 每只手食指尖/拇指尖 One-Euro 去抖。
+ * 每只手「双指捏」各自经 app.js 多触点 seam（SS.begin/kneadAt/end）驱动一个捏点 —— 双手可同时捏。
  * 无摄像头优雅降级；GEST.feed(mockResults) 可注入关键点做无相机测试。
  */
 (function () {
@@ -10,7 +10,6 @@
   var toggleBtn = document.getElementById('gestureBtn');
   var statusEl = document.getElementById('gesture-status');
   var preview = document.getElementById('gesture-preview');
-  var cursor = document.getElementById('gesture-cursor');
   var stage = document.getElementById('stage');
   if (!video || !toggleBtn) { console.warn('[手势] 缺少 #webcam 或 #gestureBtn，模块未启用'); return; }
 
@@ -30,58 +29,82 @@
     return this.xf.filter(x, alpha(this.minCutoff + this.beta * Math.abs(edx), dt));
   };
   OneEuro.prototype.reset = function () { this.lastT = null; this.xf.s = null; this.dxf.s = null; };
-  var F = { ix: new OneEuro(1.4, 0.012), iy: new OneEuro(1.4, 0.012), tx: new OneEuro(1.4, 0.012), ty: new OneEuro(1.4, 0.012) };
-  function resetFilters() { F.ix.reset(); F.iy.reset(); F.tx.reset(); F.ty.reset(); }
 
-  var state = { on: false, hands: null, raf: 0, busy: false, pinching: false, lastLog: 0, last: null };
   var PINCH_ON = 0.055, PINCH_OFF = 0.08;          // 归一化捏合阈值（带迟滞，防抖动误触发）
+  var state = { on: false, hands: null, raf: 0, busy: false, lastLog: 0 };
+  var HANDS = {};                                  // 每只手独立：滤波器 / 捏合态 / 光标 / 上一帧位置（键=手别 Left/Right）
 
-  // ---------- 手势处理（纯函数，mock 可直接注入）----------
+  function newHand() {
+    return {
+      F: { ix: new OneEuro(1.4, 0.012), iy: new OneEuro(1.4, 0.012), tx: new OneEuro(1.4, 0.012), ty: new OneEuro(1.4, 0.012) },
+      pinching: false, cursor: makeCursor(), lastXN: 0, lastYN: 0, lastT: 0
+    };
+  }
+  function getHand(key) { return HANDS[key] || (HANDS[key] = newHand()); }
+  function resetHandFilters(h) { h.F.ix.reset(); h.F.iy.reset(); h.F.tx.reset(); h.F.ty.reset(); h.lastT = 0; }
+  function ready() { return window.SS && SS.begin && SS.kneadAt && SS.end; }
+
+  // ---------- 手势处理（纯函数，mock 可直接注入；逐手处理）----------
   function onResults(res) {
-    var hand = pickRightHand(res);
-    if (!hand) { if (state.pinching) endPinch(); resetFilters(); hideCursor(); setStatus('没看到手 ✋'); return; }
+    var lm = res && res.multiHandLandmarks, hd = res && res.multiHandedness;
+    if (!lm || !lm.length) { releaseAll(); setStatus('没看到手 ✋'); return; }
+    var seen = {}, pinch = 0;
+    for (var i = 0; i < lm.length; i++) {
+      var key = (hd && hd[i] && hd[i].label) ? hd[i].label : ('H' + i);
+      if (seen[key]) key = key + '#' + i;             // 同帧重复手别 → 加后缀，避免互相覆盖
+      seen[key] = true; processHand(key, lm[i]);
+      if (HANDS[key] && HANDS[key].pinching) pinch++;
+    }
+    for (var k in HANDS) if (HANDS.hasOwnProperty(k) && !seen[k]) releaseHand(k);   // 这帧没出现的手 → 收手
+    setStatus(pinch ? (pinch >= 2 ? '双手一起捏 🤏🤏' : '捏住了 🤏')
+                    : (lm.length >= 2 ? '双手就绪 · 各比个捏合 👌' : '手势就绪 · 比个捏合 👌'));
+  }
+
+  function processHand(key, hand) {
+    var h = getHand(key);
     var idx = hand[8], thb = hand[4];               // INDEX_FINGER_TIP / THUMB_TIP
-    if (!idx || !thb) { if (state.pinching) endPinch(); resetFilters(); hideCursor(); setStatus('看不清手指 🖐'); return; }
+    if (!idx || !thb) return;                        // 单帧丢关键点不当收手；真消失时由 onResults 的 unseen 清理
     var vw = video.videoWidth || 640, vh = video.videoHeight || 480, t = performance.now();
-    // 屏幕像素坐标（x 镜像，与预览一致）+ One-Euro 低通滤波
-    var ipx = F.ix.filter((1 - idx.x) * vw, t), ipy = F.iy.filter(idx.y * vh, t);
-    var tpx = F.tx.filter((1 - thb.x) * vw, t), tpy = F.ty.filter(thb.y * vh, t);
-    if (t - state.lastLog > 100) {                  // 控制台实时打印（Gemini 要求），throttle
+    var ipx = h.F.ix.filter((1 - idx.x) * vw, t), ipy = h.F.iy.filter(idx.y * vh, t);   // x 镜像，与预览一致
+    var tpx = h.F.tx.filter((1 - thb.x) * vw, t), tpy = h.F.ty.filter(thb.y * vh, t);
+    if (t - state.lastLog > 100) {                  // 控制台实时打印（throttle，含手别）
       state.lastLog = t;
-      console.log('[手势] INDEX_TIP (' + ipx.toFixed(0) + ', ' + ipy.toFixed(0) + ')  THUMB_TIP (' + tpx.toFixed(0) + ', ' + tpy.toFixed(0) + ')');
+      console.log('[手势][' + key + '] INDEX_TIP (' + ipx.toFixed(0) + ', ' + ipy.toFixed(0) + ')  THUMB_TIP (' + tpx.toFixed(0) + ', ' + tpy.toFixed(0) + ')');
     }
     var d = Math.hypot(ipx - tpx, ipy - tpy) / Math.hypot(vw, vh);
-    // 捏合中点 → #stage 画布 NDC（驱动现有形变）
-    var xN = (ipx + tpx) / 2 / vw * 2 - 1, yN = -((ipy + tpy) / 2 / vh * 2 - 1);
-    state.last = { ix: ipx, iy: ipy, tx: tpx, ty: tpy, d: d, xN: xN, yN: yN };
-    if (!state.pinching && d < PINCH_ON) startPinch(xN, yN);
-    else if (state.pinching && d > PINCH_OFF) endPinch();
-    else if (state.pinching) movePinch(xN, yN);
-    updateCursor(xN, yN, state.pinching);
-    setStatus(state.pinching ? '双指捏 · 捏住了 🤏' : '手势就绪 · 比个捏合 👌');
-  }
-  function pickRightHand(res) {
-    var lm = res && res.multiHandLandmarks; if (!lm || !lm.length) return null;
-    var hd = res.multiHandedness;
-    if (hd) for (var i = 0; i < hd.length; i++) if (hd[i] && hd[i].label === 'Right') return lm[i];
-    return lm[0];
+    var xN = (ipx + tpx) / 2 / vw * 2 - 1, yN = -((ipy + tpy) / 2 / vh * 2 - 1);        // 捏合中点 → #stage NDC
+    var spd = handSpeed(h, xN, yN, t);
+    if (!h.pinching && d < PINCH_ON) startPinch(h, xN, yN);
+    else if (h.pinching && d > PINCH_OFF) endPinch(h, spd);
+    else if (h.pinching) movePinch(h, xN, yN, spd);
+    updateCursor(h.cursor, xN, yN, h.pinching);
   }
 
-  // ---------- 经 app.js 输入 seam 驱动现有「捏」----------
-  function ready() { return window.SS && SS.input && SS.press && SS.move && SS.release; }
-  function startPinch(xN, yN) { if (!ready()) return; state.pinching = true; SS.input.set(xN, yN); SS.input.speed = 0; SS.press(); }
-  function movePinch(xN, yN) { if (!ready()) return; SS.input.set(xN, yN); SS.move(); }
-  function endPinch() { state.pinching = false; if (ready()) SS.release(); }
+  // 与 app.js Input.set 同口径的「像素当量速度」（设备无关），每帧更新（不论是否捏住）
+  function handSpeed(h, xN, yN, t) {
+    var sw = stage.clientWidth, sh = stage.clientHeight, spd = 0;
+    if (h.lastT) { var dt = Math.max(t - h.lastT, 1); spd = Math.hypot((xN - h.lastXN) * sw / 2, (yN - h.lastYN) * sh / 2) / dt * 16; }
+    h.lastXN = xN; h.lastYN = yN; h.lastT = t; return spd;
+  }
 
+  // ---------- 经 app.js 多触点 seam 驱动「捏」（每只手一个捏点）----------
+  function startPinch(h, xN, yN) { if (!ready()) return; h.pinching = true; SS.begin(); SS.kneadAt(xN, yN, 0); }
+  function movePinch(h, xN, yN, spd) { if (ready()) SS.kneadAt(xN, yN, spd); }
+  function endPinch(h, spd) { if (!h.pinching) return; h.pinching = false; if (ready()) SS.end(spd || 0); }
+
+  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); hideCursor(h.cursor); }
+  function releaseAll() { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) releaseHand(k); }
+
+  // ---------- 虚拟光标（每只手一个，贴 #stage 屏幕坐标）----------
+  function makeCursor() { var c = document.createElement('div'); c.className = 'gesture-cursor'; if (stage) stage.appendChild(c); return c; }
+  function updateCursor(c, xN, yN, pinch) {
+    if (!c || !stage) return;
+    c.style.left = ((xN + 1) / 2 * stage.clientWidth) + 'px';
+    c.style.top = ((1 - yN) / 2 * stage.clientHeight) + 'px';
+    c.classList.add('show'); c.classList.toggle('pinch', !!pinch);
+  }
+  function hideCursor(c) { if (c) c.classList.remove('show', 'pinch'); }
   function setStatus(s) { if (statusEl) statusEl.textContent = s; }
-  // 虚拟光标：把捏合点映射到 #stage 屏幕坐标，显示瞄准环（捏住时变实心发光）
-  function updateCursor(xN, yN, pinch) {
-    if (!cursor || !stage) return;
-    cursor.style.left = ((xN + 1) / 2 * stage.clientWidth) + 'px';
-    cursor.style.top = ((1 - yN) / 2 * stage.clientHeight) + 'px';
-    cursor.classList.add('show'); cursor.classList.toggle('pinch', !!pinch);
-  }
-  function hideCursor() { if (cursor) cursor.classList.remove('show', 'pinch'); }
 
   // ---------- 摄像头 + MediaPipe 启停 ----------
   function start() {
@@ -91,7 +114,7 @@
     setStatus('正在开摄像头…'); preview.classList.add('on');
     try {
       state.hands = new Hands({ locateFile: function (f) { return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + f; } });
-      state.hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+      state.hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
       state.hands.onResults(onResults);
     } catch (e) { camFail(e); return; }
     // 自己拿摄像头流（绕开 camera_utils 的原生 alert，失败走我们的 toast）
@@ -99,7 +122,7 @@
       .then(function (stream) { video.srcObject = stream; return video.play(); })
       .then(function () {
         state.on = true; toggleBtn.classList.add('on'); toggleBtn.textContent = '✋ 手势：开';
-        setStatus('手势就绪 · 对镜头比个捏合 🤏'); pump();
+        setStatus('手势就绪 · 双手各比个捏合 🤏'); pump();
       }).catch(camFail);
   }
   function pump() {                                    // RAF 喂帧给 MediaPipe，带背压（处理完再送下一帧）
@@ -116,12 +139,16 @@
   function stop() {
     state.on = false;
     if (state.raf) { cancelAnimationFrame(state.raf); state.raf = 0; }
-    if (state.pinching) endPinch();
+    releaseAll();
+    for (var k in HANDS) if (HANDS.hasOwnProperty(k)) {  // 彻底清掉每只手与其光标 DOM，toggle 周期间不残留
+      var c = HANDS[k].cursor; if (c && c.parentNode) c.parentNode.removeChild(c);
+      delete HANDS[k];
+    }
     if (state.hands && state.hands.close) { try { state.hands.close(); } catch (e) {} }
-    state.hands = null; resetFilters();
+    state.hands = null;
     var s = video.srcObject; if (s && s.getTracks) s.getTracks().forEach(function (tk) { tk.stop(); });
     video.srcObject = null; state.busy = false;
-    preview.classList.remove('on'); toggleBtn.classList.remove('on'); toggleBtn.textContent = '✋ 手势控制'; setStatus(''); hideCursor();
+    preview.classList.remove('on'); toggleBtn.classList.remove('on'); toggleBtn.textContent = '✋ 手势控制'; setStatus('');
   }
   function toggle() { if (state.on) stop(); else start(); }
 
@@ -135,6 +162,9 @@
 
   toggleBtn.onclick = toggle;
 
+  // 「再捏一个」时若有手仍在物理捏合：清掉捏合态（app 已把 activeCount 归零），下一帧干净地重新 begin，保持配平
+  if (window.SS && SS.onReset) SS.onReset(function () { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) HANDS[k].pinching = false; });
+
   // 调试/演示与 e2e（无摄像头也能测手势逻辑）：GEST.feed(mockResults)
-  window.GEST = { start: start, stop: stop, toggle: toggle, feed: onResults, state: state };
+  window.GEST = { start: start, stop: stop, toggle: toggle, feed: onResults, state: state, hands: HANDS };
 })();
