@@ -1,6 +1,7 @@
-/* SoulSqueeze · 手势识别控制 模块（双手）
+/* SoulSqueeze · 手势识别控制 模块（双手 + 手势词汇）
  * 摄像头 + MediaPipe Hands（maxNumHands:2）→ 每只手食指尖/拇指尖 One-Euro 去抖。
- * 每只手「双指捏」各自经 app.js 多触点 seam（SS.begin/kneadAt/end）驱动一个捏点 —— 双手可同时捏。
+ * 手势词汇（逐手判定）：👌捏=塑形（经多触点 seam SS.begin/kneadAt/end，双手可同时捏）；
+ *   🖐张掌(持握~300ms)=切 戳/拉 模式(SS.toggleMode)；✊握拳=冻结形变 300ms(SS.freeze)。
  * 无摄像头优雅降级；GEST.feed(mockResults) 可注入关键点做无相机测试。
  */
 (function () {
@@ -30,14 +31,15 @@
   };
   OneEuro.prototype.reset = function () { this.lastT = null; this.xf.s = null; this.dxf.s = null; };
 
-  var PINCH_ON = 0.055, PINCH_OFF = 0.08;          // 归一化捏合阈值（带迟滞，防抖动误触发）
+  var PINCH_ON = 40, PINCH_OFF = 60;               // 捏合像素阈值（拇指尖↔食指尖；带迟滞防误触）
   var state = { on: false, hands: null, raf: 0, busy: false, lastLog: 0 };
   var HANDS = {};                                  // 每只手独立：滤波器 / 捏合态 / 光标 / 上一帧位置（键=手别 Left/Right）
 
   function newHand() {
     return {
       F: { ix: new OneEuro(1.4, 0.012), iy: new OneEuro(1.4, 0.012), tx: new OneEuro(1.4, 0.012), ty: new OneEuro(1.4, 0.012) },
-      pinching: false, cursor: makeCursor(), lastXN: 0, lastYN: 0, lastT: 0
+      pinching: false, cursor: makeCursor(), lastXN: 0, lastYN: 0, lastT: 0,
+      palmStart: 0, palmFired: false, releaseGuardUntil: 0   // 🖐 张掌持握 ~300ms 才切模式；刚松捏后 450ms 宽限不判姿势
     };
   }
   function getHand(key) { return HANDS[key] || (HANDS[key] = newHand()); }
@@ -57,7 +59,7 @@
     }
     for (var k in HANDS) if (HANDS.hasOwnProperty(k) && !seen[k]) releaseHand(k);   // 这帧没出现的手 → 收手
     setStatus(pinch ? (pinch >= 2 ? '双手一起捏 🤏🤏' : '捏住了 🤏')
-                    : (lm.length >= 2 ? '双手就绪 · 各比个捏合 👌' : '手势就绪 · 比个捏合 👌'));
+                    : '就绪 · 捏=塑形 ｜ 🖐=切模式 ｜ ✊=冻结');
   }
 
   function processHand(key, hand) {
@@ -71,13 +73,35 @@
       state.lastLog = t;
       console.log('[手势][' + key + '] INDEX_TIP (' + ipx.toFixed(0) + ', ' + ipy.toFixed(0) + ')  THUMB_TIP (' + tpx.toFixed(0) + ', ' + tpy.toFixed(0) + ')');
     }
-    var d = Math.hypot(ipx - tpx, ipy - tpy) / Math.hypot(vw, vh);
+    var d = Math.hypot(ipx - tpx, ipy - tpy);          // 拇指尖↔食指尖 像素距离
     var xN = (ipx + tpx) / 2 / vw * 2 - 1, yN = -((ipy + tpy) / 2 / vh * 2 - 1);        // 捏合中点 → #stage NDC
     var spd = handSpeed(h, xN, yN, t);
     if (!h.pinching && d < PINCH_ON) startPinch(h, xN, yN);
     else if (h.pinching && d > PINCH_OFF) endPinch(h, spd);
     else if (h.pinching) movePinch(h, xN, yN, spd);
     updateCursor(h.cursor, xN, yN, h.pinching);
+    handlePose(h, hand, t);                            // 非捏合时识别 🖐张掌切模式 / ✊握拳冻结
+  }
+
+  // ---------- 手势词汇：🖐 张掌→切模式（持握 300ms 防误触）｜ ✊ 握拳→冻结形变 ----------
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function extended(lm, tip, pip) { return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]); } // 指尖比中节更远离手腕 = 伸直
+  function classifyPose(lm) {
+    if (!lm[0] || !lm[6] || !lm[8] || !lm[10] || !lm[12] || !lm[14] || !lm[16] || !lm[18] || !lm[20]) return 'other';
+    var n = (extended(lm, 8, 6) ? 1 : 0) + (extended(lm, 12, 10) ? 1 : 0) + (extended(lm, 16, 14) ? 1 : 0) + (extended(lm, 20, 18) ? 1 : 0);
+    return n === 4 ? 'palm' : (n === 0 ? 'fist' : 'other');   // 食/中/无名/小指 全伸=布；全收=石头
+  }
+  function handlePose(h, lm, t) {
+    if (h.pinching) { h.palmStart = 0; return; }        // 捏合优先，捏住时不判姿势
+    if (t < h.releaseGuardUntil) { h.palmStart = 0; return; } // 刚松开捏合的自然张手有宽限，不当切模式/握拳冻结
+    var pose = classifyPose(lm);
+    if (pose === 'palm') {
+      if (!h.palmStart) { h.palmStart = t; h.palmFired = false; }
+      else if (!h.palmFired && t - h.palmStart > 300 && window.SS && SS.toggleMode) { h.palmFired = true; SS.toggleMode(); }
+    } else {
+      h.palmStart = 0;
+      if (pose === 'fist' && window.SS && SS.freeze) SS.freeze(300);
+    }
   }
 
   // 与 app.js Input.set 同口径的「像素当量速度」（设备无关），每帧更新（不论是否捏住）
@@ -90,9 +114,9 @@
   // ---------- 经 app.js 多触点 seam 驱动「捏」（每只手一个捏点）----------
   function startPinch(h, xN, yN) { if (!ready()) return; h.pinching = true; SS.begin(); SS.kneadAt(xN, yN, 0); }
   function movePinch(h, xN, yN, spd) { if (ready()) SS.kneadAt(xN, yN, spd); }
-  function endPinch(h, spd) { if (!h.pinching) return; h.pinching = false; if (ready()) SS.end(spd || 0); }
+  function endPinch(h, spd) { if (!h.pinching) return; h.pinching = false; h.palmStart = 0; h.releaseGuardUntil = performance.now() + 450; if (ready()) SS.end(spd || 0); }
 
-  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); hideCursor(h.cursor); }
+  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); h.palmStart = 0; h.palmFired = false; hideCursor(h.cursor); }
   function releaseAll() { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) releaseHand(k); }
 
   // ---------- 虚拟光标（每只手一个，贴 #stage 屏幕坐标）----------
