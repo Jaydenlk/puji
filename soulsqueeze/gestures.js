@@ -83,7 +83,7 @@
       state.lastLog = t;
       console.log('[手势][' + key + '] INDEX_TIP (' + ipx.toFixed(0) + ', ' + ipy.toFixed(0) + ')  THUMB_TIP (' + tpx.toFixed(0) + ', ' + tpy.toFixed(0) + ')');
     }
-    var d = Math.hypot(ipx - tpx, ipy - tpy);          // 拇指尖↔食指尖 像素距离
+    var d = Math.hypot(ipx - tpx, (ipy - tpy) * vw / vh);  // 拇指尖↔食指尖距离：y 按 x 的像素尺度归一 → 捏合距离不随手朝向变化（竖向捏≈横向捏，修「换个朝向就误判」）
     var rawX = (ipx + tpx) / 2 / vw * 2 - 1, rawY = -((ipy + tpy) / 2 / vh * 2 - 1);   // 手在画面里的绝对位置 → NDC
     var spd = handSpeed(h, rawX, rawY, t);             // 设备无关速度（也喂给形变力度）
     // 🖱️ 鼠标式指针加速：光标按「相对位移 × 速度增益」走 —— 慢移≈1:1 精修，快移最多≈3.4× 够得着角落/工具
@@ -155,11 +155,14 @@
 
   // ---------- 手势词汇：🖐 张掌→打开工具面板（持握 ~380ms）｜ ✊ 握拳→旋转模型 ----------
   function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
-  function extended(lm, tip, pip) { return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]); } // 指尖比中节更远离手腕 = 伸直
+  // 伸直判据：「指尖离自己掌指关节(MCP)的距离 > 中节(PIP)离 MCP 的距离 ×1.3」。纯用手指自身三点的局部关系，
+  // 几乎不受整只手相对镜头的朝向影响 —— 修「握拳只有食指朝镜头才认得出、别的朝向误判」（旧版用「离手腕距离」会随手朝向漂移）。
+  function extended(lm, tip, pip, mcp) { return dist(lm[tip], lm[mcp]) > dist(lm[pip], lm[mcp]) * 1.3; }
   function classifyPose(lm) {
-    if (!lm[0] || !lm[6] || !lm[8] || !lm[10] || !lm[12] || !lm[14] || !lm[16] || !lm[18] || !lm[20]) return 'other';
-    var n = (extended(lm, 8, 6) ? 1 : 0) + (extended(lm, 12, 10) ? 1 : 0) + (extended(lm, 16, 14) ? 1 : 0) + (extended(lm, 20, 18) ? 1 : 0);
-    return n === 4 ? 'palm' : (n === 0 ? 'fist' : 'other');   // 食/中/无名/小指 全伸=布；全收=石头
+    var req = [0, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20];   // 需要的关键点（含各指 MCP）
+    for (var i = 0; i < req.length; i++) if (!lm[req[i]]) return 'other';
+    var n = (extended(lm, 8, 6, 5) ? 1 : 0) + (extended(lm, 12, 10, 9) ? 1 : 0) + (extended(lm, 16, 14, 13) ? 1 : 0) + (extended(lm, 20, 18, 17) ? 1 : 0);
+    return n >= 4 ? 'palm' : (n === 0 ? 'fist' : 'other');   // 食/中/无名/小指 全伸=布；全收=石头；其余=other
   }
   function handlePose(h, lm, t) {
     if (h.pinching) { h.palmStart = 0; return; }        // 捏合优先，捏住时不判姿势
