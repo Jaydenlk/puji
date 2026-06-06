@@ -28,6 +28,7 @@
     <button id="muteBtn" class="chip">🔊 音效</button>
     <button id="resetBtn" class="chip">↺ 再捏一个</button>
     <button id="wpOpen" class="chip wp-chip">📷 照片萌物壁纸</button>
+    <button id="gestureBtn" class="chip gesture-chip">✋ 手势控制</button>
   </div>
 
   <!-- 主行动 -->
@@ -78,6 +79,12 @@
     <input id="wp-file" type="file" accept="image/*" hidden />
   </div>
 
+  <!-- ✋ 手势识别：摄像头预览 + 状态（手势开启时显示） -->
+  <div id="gesture-preview" class="gesture-preview">
+    <video id="webcam" class="gesture-video" autoplay playsinline muted></video>
+    <div id="gesture-status" class="gesture-status"></div>
+  </div>
+
   <!-- 全局配置：想接“能看图的 AI”，把对应 endpoint 填上（见 README） -->
   <script>
     window.SOULSQUEEZE_CONFIG = {
@@ -88,5 +95,7 @@
   <script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
   <script src="app.js"></script>
   <script src="wallpaper.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="gestures.js"></script>
 </body>
 </html>
