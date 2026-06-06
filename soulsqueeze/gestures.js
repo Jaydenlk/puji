@@ -1,7 +1,7 @@
 /* SoulSqueeze · 手势识别控制 模块（双手 + 手势词汇）
  * 摄像头 + MediaPipe Hands（maxNumHands:2）→ 每只手食指尖/拇指尖 One-Euro 去抖。
  * 手势词汇（逐手判定）：👌捏=塑形（经多触点 seam SS.begin/kneadAt/end，双手可同时捏）；
- *   🖐张掌(持握~380ms)=打开 🧰 工具面板(SS.toggleToolPanel)，面板开时「光标悬停高亮 + 捏=选中工具」；✊握拳=抓住旋转模型(SS.rotate)。
+ *   🖐张掌(持握~380ms)=打开 🧰 工具面板(SS.toggleToolPanel)，面板开时「光标悬停高亮 + 捏=选中工具」；✊握拳(全指卷+拇指离开食指，与捏区分)=抓住旋转模型(SS.rotate)。
  *   指针带鼠标式加速度：手移得快、光标走得远（够角落/工具），慢移精修。无摄像头优雅降级；GEST.feed(mockResults) 可注入关键点做无相机测试。
  */
 (function () {
@@ -96,11 +96,11 @@
     var pose = classifyPose(hand);
 
     if (window.SS && SS.toolPanelOpen && SS.toolPanelOpen()) {   // 🧰 面板已开：光标悬停高亮工具，捏=选中（不捏球/不判其它姿势）
-      if (pose === 'fist') { if (window.SS.closeToolPanel) SS.closeToolPanel(); updateCursor(h.cursor, xN, yN, false); return; }  // 面板里握拳 = 取消/关面板（不旋转，避免选工具时误转）
       hoverTool(h, xN, yN);
-      // 刻意不调 SS.begin/end（不增减 activeCount）——这是「点选工具」不是「捏球」
+      // 捏=选中（优先，刻意不调 SS.begin/end 不增减 activeCount）；「明确握拳(拇指离开食指)」才关面板，避免闭手捏被当握拳误关
       if (!h.pinching && d < PINCH_ON) { h.pinching = true; h.panelPick = true; pickToolAt(xN, yN); }
       else if (h.pinching && d > PINCH_OFF) { h.pinching = false; h.panelPick = false; h.releaseGuardUntil = performance.now() + RELEASE_GUARD; }
+      else if (!h.pinching && pose === 'fist' && d > PINCH_OFF) { if (window.SS.closeToolPanel) SS.closeToolPanel(); }  // 握拳=取消/关面板
       updateCursor(h.cursor, xN, yN, h.pinching);
       return;
     }
@@ -108,20 +108,24 @@
       if (d > PINCH_OFF) { h.panelPick = false; h.pinching = false; h.releaseGuardUntil = performance.now() + RELEASE_GUARD; }
       updateCursor(h.cursor, xN, yN, false); handlePose(h, hand, t); return;
     }
-    if (pose === 'fist') {                              // ✊ 握拳「抓住转」= 旋转模型（全指收 ≠ 捏 ≠ 张掌，互不冲突）
-      if (h.pinching) endPinch(h, spd);                // 安全：从捏切到拳，先松捏
-      if (h.rotInit && window.SS && SS.rotate) SS.rotate(rawX - h.rotLastX, rawY - h.rotLastY);  // 用原始手位移转，避免被光标夹紧卡住
+    // 👌 捏合优先：拇指食指相碰(d<PINCH_ON)就视为捏 —— 即使其余手指卷起(会被 classifyPose 当 fist)也不当拳。修「捏被误判成拳」。
+    if (h.pinching) {                                   // 已在捏：拉开到 >PINCH_OFF 才结束，否则继续捏
+      if (d > PINCH_OFF) endPinch(h, spd); else movePinch(h, xN, yN, spd);
+      updateCursor(h.cursor, xN, yN, h.pinching); return;
+    }
+    if (d < PINCH_ON) {                                 // 新捏合（不论其余手指是否卷起）
+      h.rotInit = false; startPinch(h, xN, yN);
+      updateCursor(h.cursor, xN, yN, true); return;
+    }
+    // 到此 d ≥ PINCH_ON（没在捏）：只有「拇指明确离开食指(d>PINCH_OFF) + 全指卷起」才算 ✊ 握拳→旋转，与捏彻底区分
+    if (pose === 'fist' && d > PINCH_OFF) {             // ✊ 握拳「抓住转」= 旋转模型（拇指要离开食指，避免和捏混）
+      if (h.rotInit && window.SS && SS.rotate) SS.rotate(rawX - h.rotLastX, rawY - h.rotLastY);  // 用原始手位移转
       h.rotInit = true; h.rotLastX = rawX; h.rotLastY = rawY; h.palmStart = 0;
-      updateCursor(h.cursor, xN, yN, false, true);     // 旋转光标样式
-      return;
+      updateCursor(h.cursor, xN, yN, false, true); return;
     }
     h.rotInit = false;
-
-    if (!h.pinching && d < PINCH_ON) startPinch(h, xN, yN);
-    else if (h.pinching && d > PINCH_OFF) endPinch(h, spd);
-    else if (h.pinching) movePinch(h, xN, yN, spd);
-    updateCursor(h.cursor, xN, yN, h.pinching);
-    handlePose(h, hand, t);                            // 非捏合时识别 🖐张掌开面板
+    updateCursor(h.cursor, xN, yN, false);
+    handlePose(h, hand, t);                            // 🖐 张掌开面板（d 在 [ON,OFF) 的过渡带不旋不捏，自然消解歧义）
   }
 
   // 屏幕坐标命中工具 chip（光标 pointer-events:none，elementFromPoint 会穿透到 chip）
