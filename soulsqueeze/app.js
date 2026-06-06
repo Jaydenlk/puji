@@ -29,6 +29,7 @@
     pressCount: 0, lastPressT: 0, gapSum: 0, gapCount: 0,
     activeCount: 0,                                      // 活跃指针数（鼠标/每只手各算一个）→ 双手可同时捏
     frozenUntil: 0,                                      // 形变冻结到期时间戳（SS.freeze 调试钩子用；旋转手势已改 ✌️ 剪刀手）
+    shape: 'sphere', shapeExtent: 1, faceR: 1,           // 当前基底形状 + 最大半径(取景用) + evolve 贴脸参考半径
     ballScreen: { cx: 0, cy: 0, r: 1 }                   // 球的屏幕中心+半径，evolve 萌点覆盖层用来贴球
   };
   var lastPersona = null;
@@ -54,8 +55,7 @@
   var scene = new THREE.Scene();
   // 正交相机（平行投影）：屏幕↔球面线性一一对应 —— 戳哪儿落哪儿、左右/上下镜像对称，
   // 消除透视的「斜切感」（用户原话：以为在与自己平行的平面上操作，实际却像斜向平面）。
-  var VIEW = 1.62;                                   // 可见区半高（世界单位）：球半径 1 → 约占 62% 视高，沿用旧取景比例
-  var camera = new THREE.OrthographicCamera(-VIEW, VIEW, VIEW, -VIEW, 0.1, 100);
+  var camera = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 100);  // 边界由 resize() 按当前基底形状自适应取景（画板自动框住形状、充分利用）
   camera.position.set(0, 0, 4.6);
 
   scene.add(new THREE.AmbientLight(0xfff3e6, 0.42));                        // 暖白环境光
@@ -66,7 +66,8 @@
 
   // ============ ② 果冻球（indexed 球体 → 平滑法线）============
   var geo = new THREE.SphereGeometry(state.R, 96, 64);
-  var basePos = Float32Array.from(geo.attributes.position.array); // 原始位置：reset / 特征计算用
+  var basePos = Float32Array.from(geo.attributes.position.array); // 原始位置：reset / 特征计算用（随基底形状变）
+  var unit = Float32Array.from(basePos);                          // 单位球方向：所有基底形状都由它重映射而来（拓扑/索引/邻接/顶点色缓冲不变）
   var material = new THREE.MeshPhysicalMaterial({
     color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.0,
     clearcoat: 0.16, clearcoatRoughness: 0.5, transparent: true, opacity: 0.97  // 哑光陶土/果冻：高 roughness + 极弱 clearcoat（去玻璃高光），治愈系手感
@@ -154,7 +155,7 @@
   function onPressEnd() { endTouch(Input.speed); }
 
   // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
-  var MINR = 0.45, MAXR = 1.55, normalsDirty = false, _smIdx = [], _smD = [];  // _sm*: 磨圆复用缓冲，避免每帧分配数组
+  var CLAMP_LO = 0.42, CLAMP_HI = 1.7, normalsDirty = false, _smIdx = [], _smD = [];  // 形变把每个顶点夹在 [LO,HI]×它的基底半径 内 → 任意基底都不塌陷、STL 安全；_sm* 磨圆复用缓冲
   // 顶点邻接（来自三角索引）→ 🫧 磨圆用真·Laplacian（拉向邻居质心，才能把尖锐处真正磨圆）
   var ADJ = (function () {
     var idx = geo.index, n = geo.attributes.position.count, a = [];
@@ -166,6 +167,9 @@
     }
     return a;
   })();
+  var baseLen = new Float32Array(geo.attributes.position.count);   // 每个顶点的基底半径（随基底形状更新）→ 形变夹紧的相对基准
+  function recomputeBaseLen() { for (var i = 0; i < baseLen.length; i++) { var bl = Math.hypot(basePos[i * 3], basePos[i * 3 + 1], basePos[i * 3 + 2]); baseLen[i] = bl > 1e-4 ? bl : 1e-4; } }
+  recomputeBaseLen();
   // 在指定 NDC 点形变（显式坐标/速度/模式）→ 鼠标与每只手共用，双手可同时各捏一个点
   var paintCol = new THREE.Color(0xef7d57).convertSRGBToLinear();  // 🎨 当前画笔色（默认=暖陶土，线性存储，见 fillMood 注释）
   // 在指定 NDC 点作用（坐标/速度/工具）→ 鼠标与每只手共用。dent/pull/carve 改几何；smooth 磨圆；paint 只改顶点色。
@@ -198,20 +202,20 @@
         cx /= nn; cy /= nn; cz /= nn;                      // 邻居质心
         var fo = 0.5 * (Math.cos(Math.PI * Math.sqrt(_smD[k]) / infl) + 1) * amt;
         var nx = pos.getX(j) + (cx - pos.getX(j)) * fo, ny = pos.getY(j) + (cy - pos.getY(j)) * fo, nz = pos.getZ(j) + (cz - pos.getZ(j)) * fo;
-        tmp.set(nx, ny, nz); var L = tmp.length() || 1e-6, cl = Math.max(MINR, Math.min(MAXR, L)); // 夹半径防穿心/外溢，STL 安全
+        tmp.set(nx, ny, nz); var bl = baseLen[j], L = tmp.length() || 1e-6, cl = Math.max(CLAMP_LO * bl, Math.min(CLAMP_HI * bl, L)); // 夹在基底半径的 [LO,HI] 内（防穿心/外溢，任意基底 STL 安全）
         if (cl !== L) tmp.multiplyScalar(cl / L);
         pos.setXYZ(j, tmp.x, tmp.y, tmp.z);
       }
     } else {
       // 📥戳 / 📤拉 / 🔪刻刀：沿径向收缩/突出；刻刀半径更小、位移更大、可切更深
       var step = (carve ? 0.05 : 0.022) * state.R * strength * (mode === 'pull' ? -1 : 1);
-      var minR = carve ? 0.34 : MINR;                   // 刻刀可切更深（仍 > 0 防穿心，STL 安全）
+      var loF = carve ? 0.28 : CLAMP_LO;                 // 刻刀可切更深（仍 > 0×基底半径 防穿心，STL 安全）
       for (var n = 0; n < pos.count; n++) {
         tmp.set(pos.getX(n), pos.getY(n), pos.getZ(n));
         var d2b = tmp.distanceToSquared(hit); if (d2b >= inflSq) continue;
         var falloff = 0.5 * (Math.cos(Math.PI * Math.sqrt(d2b) / infl) + 1);
-        var len2 = tmp.length() || 1e-6;
-        var nl2 = Math.max(minR, Math.min(MAXR, len2 - step * falloff));
+        var len2 = tmp.length() || 1e-6, bln = baseLen[n];
+        var nl2 = Math.max(loF * bln, Math.min(CLAMP_HI * bln, len2 - step * falloff));  // 夹在该顶点基底半径的相对带内 → 任意基底不塌陷
         tmp.multiplyScalar(nl2 / len2); pos.setXYZ(n, tmp.x, tmp.y, tmp.z);
       }
     }
@@ -327,7 +331,7 @@
     var w = stage.clientWidth, h = stage.clientHeight;
     if (!w || !h) return;                                // 容器 0 尺寸时跳过，避免 ballScreen 出 NaN
     _pc.set(0, 0, 0).project(camera);
-    _pe.set(0, state.R, 0).project(camera);
+    _pe.set(0, state.faceR, 0).project(camera);          // 贴脸半径随基底（饼更扁→更小），避免覆盖层与形状不匹配
     var cy = (-_pc.y * 0.5 + 0.5) * h, ey = (-_pe.y * 0.5 + 0.5) * h;
     state.ballScreen.cx = (_pc.x * 0.5 + 0.5) * w;
     state.ballScreen.cy = cy;
@@ -337,9 +341,12 @@
   function resize() {
     var w = stage.clientWidth, h = stage.clientHeight;
     renderer.setSize(w, h, false);
-    var a = (w / h) || 1;                             // 正交：按宽高比展开左右边界，保证球不被拉伸
-    camera.left = -VIEW * a; camera.right = VIEW * a;
-    camera.top = VIEW; camera.bottom = -VIEW;
+    var a = (w / h) || 1;                             // 正交：按宽高比展开左右边界，保证形状不被拉伸
+    var need = state.shapeExtent || 1;
+    // 取景：基准 1.85（比原来略拉远）→ 画板变大但模型不变大，模型四周多出可操作余量；
+    // 仅当形状更大(如兔耳)或竖屏装不下时，再扩大视野把它装进来。
+    var V = Math.max(1.85, need * 1.12, need / a);
+    camera.left = -V * a; camera.right = V * a; camera.top = V; camera.bottom = -V;
     camera.updateProjectionMatrix();
   }
   window.addEventListener('resize', resize);
@@ -349,8 +356,8 @@
     var pos = geo.attributes.position, maxDev = 0, sx = 0, sy = 0, sz = 0;
     for (var i = 0; i < pos.count; i++) {
       var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      var r = Math.sqrt(x * x + y * y + z * z);
-      var dev = Math.abs(r - state.R) / state.R;
+      var r = Math.sqrt(x * x + y * y + z * z), bl = baseLen[i];
+      var dev = Math.abs(r - bl) / bl;                   // 相对各自基底半径的形变量（任意基底通用）
       if (dev > maxDev) maxDev = dev;
       sx += x; sy += y; sz += z;
     }
@@ -535,6 +542,65 @@
     downloadURL('data:model/stl;charset=utf-8,' + encodeURIComponent(s), 'soulsqueeze_' + Date.now() + '.stl');
   }
 
+  // ============ 🧩 基底形状（球/方/蛋/饼）+ Q 版小动物预设 ============
+  // 全部由「单位球 unit」重映射而来：拓扑/索引/邻接/顶点色缓冲都不变，只改顶点位置 → 切换零成本，磨圆/STL/手势全兼容。
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function nrm(v) { var l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+  function bumpFn(parts) {                              // 在若干方向上把表面向外鼓出 → 耳朵/眼包等萌点（沿径向，star-convex，STL 安全）
+    return function (x, y, z, p) {
+      for (var k = 0; k < parts.length; k++) {
+        var e = parts[k], dot = x * e.d[0] + y * e.d[1] + z * e.d[2];   // x,y,z 是单位方向
+        if (dot <= e.cw) continue;
+        var t = (dot - e.cw) / (1 - e.cw), g = Math.pow(t, e.sharp || 1);
+        var pl = Math.hypot(p[0], p[1], p[2]) || 1e-6, amp = e.amp * g;
+        p[0] += p[0] / pl * amp; p[1] += p[1] / pl * amp; p[2] += p[2] / pl * amp;
+      }
+      return p;
+    };
+  }
+  var BODY = {
+    sphere: function (x, y, z) { return [x, y, z]; },
+    cube: function (x, y, z) { var m = Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) || 1e-6, k = 0.72; return [lerp(x, x / m, k), lerp(y, y / m, k), lerp(z, z / m, k)]; },  // 圆角立方体
+    egg: function (x, y, z) { return [x * 0.84, y * 1.34, z * 0.84]; },   // 竖椭圆/蛋
+    disc: function (x, y, z) { return [x * 1.26, y * 0.62, z * 1.26]; }    // 扁圆饼
+  };
+  var EARS = {
+    rabbit: bumpFn([{ d: nrm([-0.38, 1, 0.12]), cw: 0.96, amp: 1.0, sharp: 1.3 }, { d: nrm([0.38, 1, 0.12]), cw: 0.96, amp: 1.0, sharp: 1.3 }]),  // 两耳略分开+收窄，极限拉伸不自交
+    cat: bumpFn([{ d: nrm([-0.6, 0.92, 0.1]), cw: 0.93, amp: 0.55, sharp: 2.4 }, { d: nrm([0.6, 0.92, 0.1]), cw: 0.93, amp: 0.55, sharp: 2.4 }]),
+    bear: bumpFn([{ d: nrm([-0.72, 0.68, 0]), cw: 0.9, amp: 0.42, sharp: 0.8 }, { d: nrm([0.72, 0.68, 0]), cw: 0.9, amp: 0.42, sharp: 0.8 }]),
+    frog: bumpFn([{ d: nrm([-0.42, 0.86, 0.3]), cw: 0.95, amp: 0.42, sharp: 0.7 }, { d: nrm([0.42, 0.86, 0.3]), cw: 0.95, amp: 0.42, sharp: 0.7 }])
+  };
+  var SHAPES = {
+    sphere: { label: '球 🟠', body: BODY.sphere },
+    cube: { label: '方块 🧊', body: BODY.cube },
+    egg: { label: '蛋 🥚', body: BODY.egg },
+    disc: { label: '饼 🫓', body: BODY.disc, face: 0.66 },
+    rabbit: { label: '兔 🐰', body: BODY.sphere, deco: EARS.rabbit },
+    cat: { label: '猫 🐱', body: BODY.sphere, deco: EARS.cat },
+    bear: { label: '熊 🐻', body: BODY.sphere, deco: EARS.bear },
+    frog: { label: '蛙 🐸', body: BODY.egg, deco: EARS.frog }
+  };
+  function setBaseShape(kind, announce) {               // 把单位球重映射成 kind 形状 → 写进 basePos，然后 reset 应用 + 取景自适应
+    var S = SHAPES[kind]; if (!S) return;
+    state.shape = kind;
+    var ext = 0;
+    for (var i = 0; i < baseLen.length; i++) {
+      var p = S.body(unit[i * 3], unit[i * 3 + 1], unit[i * 3 + 2]);
+      if (S.deco) p = S.deco(unit[i * 3], unit[i * 3 + 1], unit[i * 3 + 2], p);
+      basePos[i * 3] = p[0]; basePos[i * 3 + 1] = p[1]; basePos[i * 3 + 2] = p[2];
+      var e = Math.hypot(p[0], p[1], p[2]); if (e > ext) ext = e;   // 真实半径（含斜向耳顶不低估）→ 取景/贴脸精确
+    }
+    state.shapeExtent = ext || 1;
+    state.faceR = S.face || 1;                          // evolve 贴脸覆盖层参考半径
+    recomputeBaseLen();                                 // 夹紧基准随新基底更新
+    var savedTool = state.mode;                         // 换形状后保留当前工具，别静默打回「戳」
+    resize();                                           // 先更新相机取景，再 reset → evolve 拿到正确 ballScreen（不闪一帧）
+    reset();                                            // 顶点回到新 basePos + 清涂鸦 + evolve 归零
+    if (savedTool && savedTool !== state.mode) setTool(savedTool, false);
+    Array.prototype.forEach.call(document.querySelectorAll('.shape-chip'), function (b) { b.classList.toggle('on', b.getAttribute('data-shape') === kind); });
+    if (announce) toast('已换基底：' + S.label);
+  }
+
   // ============ 心情条 / 重置 ============
   function buildMoodBar() {
     var bar = document.getElementById('moodBar');
@@ -639,7 +705,22 @@
   });
   if (toolToggleBtn) toolToggleBtn.onclick = toggleToolPanel;
   document.addEventListener('pointerdown', function (e) {   // 点面板外任意处 → 收起（开面板 200ms 内不收，避开手势开面板的同串指针事件）
-    if (toolPanelOpen() && toolDock && !toolDock.contains(e.target) && now() - _panelOpenedAt > 200) closeToolPanel();
+    if (toolPanelOpen() && toolDock && !toolDock.contains(e.target) && !(shapePanel && shapePanel.contains(e.target)) && now() - _panelOpenedAt > 200) closeToolPanel();
+  });
+  // 🧩 形状选择器：底部「🧩 形状」按钮 → 弹出 基底+小动物预设 面板（chip 由 SHAPES 动态生成，标签同步）
+  var shapeBtn = document.getElementById('shapeBtn'), shapePanel = document.getElementById('shapePanel'), _shapeAt = 0;
+  function shapeOpen(v) { if (!shapePanel) return; shapePanel.classList.toggle('open', v); shapePanel.setAttribute('aria-hidden', v ? 'false' : 'true'); if (v) _shapeAt = now(); }
+  if (shapePanel) {
+    var sh = '<div class="shape-panel-title">选个基底（捏的起点）</div><div class="shape-grid">';
+    Object.keys(SHAPES).forEach(function (k) { sh += '<button class="chip shape-chip' + (k === state.shape ? ' on' : '') + '" data-shape="' + k + '">' + SHAPES[k].label + '</button>'; });
+    shapePanel.innerHTML = sh + '</div>';
+    Array.prototype.forEach.call(shapePanel.querySelectorAll('.shape-chip'), function (b) {
+      b.onclick = function () { setBaseShape(b.getAttribute('data-shape'), true); shapeOpen(false); };
+    });
+  }
+  if (shapeBtn) shapeBtn.onclick = function () { shapeOpen(!(shapePanel && shapePanel.classList.contains('open'))); };
+  document.addEventListener('pointerdown', function (e) {   // 点形状面板外 → 收起
+    if (shapePanel && shapePanel.classList.contains('open') && !shapePanel.contains(e.target) && e.target !== shapeBtn && !(toolDock && toolDock.contains(e.target)) && now() - _shapeAt > 200) shapeOpen(false);
   });
   document.getElementById('muteBtn').onclick = function (e) {
     state.muted = !state.muted; e.target.textContent = state.muted ? '🔇 静音' : '🔊 音效';
@@ -666,6 +747,8 @@
     begin: beginTouch, end: endTouch, kneadAt: kneadAt,
     // 手势词汇响应：🖐张掌打开工具面板 / ✌️剪刀手旋转模型(rotate) / 选工具（戳/拉/刻刀）
     toggleMode: toggleMode, freeze: freeze, rotate: rotateBall, setTool: setTool, setPaint: setPaint,
+    // 🧩 基底形状：球/方/蛋/饼 + 兔/猫/熊/蛙 预设（重映射单位球，零成本切换）
+    setBaseShape: setBaseShape, shapes: Object.keys(SHAPES),
     // 🧰 工具面板（右上角入口 / 🖐 手势打开 → 看着选）：供 gestures.js 在面板打开时把捏合转为「点选工具」
     openToolPanel: openToolPanel, closeToolPanel: closeToolPanel, toggleToolPanel: toggleToolPanel, toolPanelOpen: toolPanelOpen,
     // 调试/E2E：查涂鸦顶点数 / 某顶点颜色 / 顶点总数
