@@ -131,6 +131,8 @@
     creature.style.setProperty('--acc', accentColor);
     rmAll(ARCH_EYE); rmAll(ARCH_EAR);
     creature.classList.add('arch-eye-' + a.eye, 'arch-ear-' + a.ear);
+    // 选了自带 3D 几何耳的小动物基底时，隐藏这层 2.5D SVG 耳，避免双耳重叠
+    creature.classList.toggle('no-svg-ears', /^(rabbit|cat|bear|frog)$/.test(S.shape));
     lastMood = S.mood;
   }
   function expr(name) { rmAll(EXPRS); creature.classList.add('expr-' + name); }
@@ -183,6 +185,7 @@
     ev.progress = 0; ev.tier = 0; ev.settled = false; lastMood = S.mood;
     creature.classList.remove('settled'); setTier(0); expr('smile'); renderMeter();
     meter.classList.remove('done'); meterLabel.textContent = '成形度'; say('', 0);
+    applyArch();                                          // 换基底/重置时同步萌点风格 + 「自带3D耳的动物基底隐藏SVG耳」
     if (genBtn) genBtn.classList.remove('ev-pulse');
   });
 

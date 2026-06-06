@@ -47,12 +47,12 @@ body::before{
   background-size:160px 160px;
 }
 
-.topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 20px}
+.topbar{display:flex;align-items:center;justify-content:space-between;padding:8px 18px}
 .brand{font-family:var(--font-display);font-weight:800;font-size:21px;letter-spacing:0;color:var(--ink)}
 .brand span{color:var(--sub);font-weight:600;font-size:14px;margin-left:8px}
 .tag{color:var(--sub);font-size:12px}
 
-.moodbar{display:flex;gap:8px;padding:4px 16px 10px;overflow-x:auto;justify-content:center;flex-wrap:wrap}
+.moodbar{display:flex;gap:8px;padding:2px 16px 8px;overflow-x:auto;justify-content:center;flex-wrap:wrap}
 .mood{
   --mc:#a99ce0; border:0; background:var(--surface-2); color:var(--sub);
   padding:7px 15px;border-radius:999px;font-size:14px;cursor:pointer;
@@ -97,12 +97,12 @@ body::before{
 .tool-panel .tool-chip{width:100%;text-align:left}
 
 /* 底部实用操作 */
-.tools{display:flex;gap:8px;justify-content:center;padding:8px;flex-wrap:wrap}
+.tools{display:flex;gap:8px;justify-content:center;padding:5px 8px;flex-wrap:wrap}
 .chip{border:0;background:var(--surface);color:var(--sub);padding:8px 15px;border-radius:var(--r-chip);font-size:13px;cursor:pointer;box-shadow:var(--shadow-1),var(--hi);transition:transform .18s var(--ease-soft),color .18s}
 .chip:hover{color:var(--ink);transform:translateY(-1px)}
 .chip:active{transform:scale(.96)}
 
-.actions{display:flex;gap:10px;justify-content:center;padding:6px 16px 20px;flex-wrap:wrap}
+.actions{display:flex;gap:10px;justify-content:center;padding:5px 16px 10px;flex-wrap:wrap}
 .btn{font-family:var(--font-display);border:0;background:var(--surface);color:var(--ink);padding:12px 20px;border-radius:var(--r-btn);font-size:15px;font-weight:700;cursor:pointer;box-shadow:var(--shadow-1),var(--hi);transition:transform .18s var(--ease-soft),box-shadow .18s}
 .btn:hover{transform:translateY(-1px);box-shadow:var(--shadow-2),var(--hi)}
 .btn.primary{background:var(--accent);color:var(--on-accent);font-weight:800;box-shadow:var(--shadow-2),var(--hi)}
@@ -190,6 +190,7 @@ body::before{
 .arch-ear-round .ev-ear-l,.arch-ear-round .ev-ear-r{transform:scaleY(.82) scaleX(1.06)}
 .arch-ear-droop .ev-ear-l{transform:rotate(40deg)}
 .arch-ear-droop .ev-ear-r{transform:rotate(-40deg)}
+.ev-creature.no-svg-ears .ev-ears{display:none}   /* 选了自带 3D 几何耳的小动物基底(兔/猫/熊/蛙)时，隐藏 evolve 的 2.5D SVG 耳，避免双耳 */
 .ev-m{display:none;fill:none;stroke:#4a3f36;stroke-width:3;stroke-linecap:round}
 .ev-m-o{fill:#4a3f36;stroke:none}
 .expr-smile .ev-m-smile{display:block}
@@ -280,3 +281,12 @@ body::before{
 .pp-cm-send{border:0;background:var(--accent);color:var(--on-accent);border-radius:10px;padding:7px 11px;font-size:12px;font-weight:700;cursor:pointer;box-shadow:var(--hi)}
 .pp-cm-send:hover{background:var(--accent-deep);color:#fff}
 @media (prefers-reduced-motion: reduce){ .pp-panel,.pp-fab{transition-duration:.01ms!important} }
+
+/* 🧩 形状选择面板（底部弹出：基底 + Q版小动物预设） */
+.shape-panel{position:fixed;left:50%;bottom:110px;transform:translate(-50%,8px) scale(.96);z-index:72;width:min(360px,92vw);padding:12px 14px;border-radius:var(--r-card);background:var(--surface);box-shadow:var(--shadow-2),var(--hi);opacity:0;pointer-events:none;transition:opacity .2s var(--ease-soft),transform .2s var(--ease-soft)}
+.shape-panel.open{opacity:1;pointer-events:auto;transform:translate(-50%,0) scale(1)}
+.shape-panel-title{font-size:12px;color:var(--sub);font-weight:600;padding:0 2px 8px}
+.shape-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.shape-chip{text-align:center;padding:12px 6px;font-size:13px;min-height:44px}
+.shape-chip.on{color:var(--on-accent);background:var(--accent);box-shadow:var(--shadow-1),var(--hi);font-weight:700}
+@media (prefers-reduced-motion: reduce){ .shape-panel{transition-duration:.01ms!important} }
