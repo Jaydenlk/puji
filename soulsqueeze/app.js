@@ -28,7 +28,7 @@
     spSum: 0, spCount: 0, spMax: 0, dents: 0, pulls: 0,
     pressCount: 0, lastPressT: 0, gapSum: 0, gapCount: 0,
     activeCount: 0,                                      // 活跃指针数（鼠标/每只手各算一个）→ 双手可同时捏
-    frozenUntil: 0,                                      // 形变冻结到期时间戳（SS.freeze 调试钩子用；✊ 握拳已改为旋转）
+    frozenUntil: 0,                                      // 形变冻结到期时间戳（SS.freeze 调试钩子用；旋转手势已改 ✌️ 剪刀手）
     ballScreen: { cx: 0, cy: 0, r: 1 }                   // 球的屏幕中心+半径，evolve 萌点覆盖层用来贴球
   };
   var lastPersona = null;
@@ -170,7 +170,7 @@
   var paintCol = new THREE.Color(0xef7d57).convertSRGBToLinear();  // 🎨 当前画笔色（默认=暖陶土，线性存储，见 fillMood 注释）
   // 在指定 NDC 点作用（坐标/速度/工具）→ 鼠标与每只手共用。dent/pull/carve 改几何；smooth 磨圆；paint 只改顶点色。
   function deformAt(xN, yN, strength, speed, mode) {
-    if (now() < state.frozenUntil) return;              // freeze 冷却：临时冻结形变（SS.freeze 调试钩子；✊ 握拳已改旋转）
+    if (now() < state.frozenUntil) return;              // freeze 冷却：临时冻结形变（SS.freeze 调试钩子；旋转手势已改 ✌️ 剪刀手）
     ball.updateMatrixWorld();                            // 取最新世界矩阵：raycast 与 worldToLocal 用同一矩阵、与所见一致（不依赖帧时序）
     ndc.set(xN, yN);
     raycaster.setFromCamera(ndc, camera);
@@ -664,7 +664,7 @@
     input: Input, press: onPressStart, move: onPressMove, release: onPressEnd,
     // 多触点 seam（双手）：begin/end 管一只手的按下/松开，kneadAt 每帧驱动该手的捏点（独立于单指针 press/move/release）
     begin: beginTouch, end: endTouch, kneadAt: kneadAt,
-    // 手势词汇响应：🖐张掌打开工具面板 / ✊握拳旋转模型(rotate) / 选工具（戳/拉/刻刀）
+    // 手势词汇响应：🖐张掌打开工具面板 / ✌️剪刀手旋转模型(rotate) / 选工具（戳/拉/刻刀）
     toggleMode: toggleMode, freeze: freeze, rotate: rotateBall, setTool: setTool, setPaint: setPaint,
     // 🧰 工具面板（右上角入口 / 🖐 手势打开 → 看着选）：供 gestures.js 在面板打开时把捏合转为「点选工具」
     openToolPanel: openToolPanel, closeToolPanel: closeToolPanel, toggleToolPanel: toggleToolPanel, toolPanelOpen: toolPanelOpen,
