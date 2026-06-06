@@ -10,6 +10,8 @@
   var toggleBtn = document.getElementById('gestureBtn');
   var statusEl = document.getElementById('gesture-status');
   var preview = document.getElementById('gesture-preview');
+  var cursor = document.getElementById('gesture-cursor');
+  var stage = document.getElementById('stage');
   if (!video || !toggleBtn) { console.warn('[手势] 缺少 #webcam 或 #gestureBtn，模块未启用'); return; }
 
   // ---------- One-Euro 自适应低通滤波器（静止去抖、运动不滞后）----------
@@ -37,9 +39,9 @@
   // ---------- 手势处理（纯函数，mock 可直接注入）----------
   function onResults(res) {
     var hand = pickRightHand(res);
-    if (!hand) { if (state.pinching) endPinch(); resetFilters(); setStatus('没看到手 ✋'); return; }
+    if (!hand) { if (state.pinching) endPinch(); resetFilters(); hideCursor(); setStatus('没看到手 ✋'); return; }
     var idx = hand[8], thb = hand[4];               // INDEX_FINGER_TIP / THUMB_TIP
-    if (!idx || !thb) { if (state.pinching) endPinch(); resetFilters(); setStatus('看不清手指 🖐'); return; }
+    if (!idx || !thb) { if (state.pinching) endPinch(); resetFilters(); hideCursor(); setStatus('看不清手指 🖐'); return; }
     var vw = video.videoWidth || 640, vh = video.videoHeight || 480, t = performance.now();
     // 屏幕像素坐标（x 镜像，与预览一致）+ One-Euro 低通滤波
     var ipx = F.ix.filter((1 - idx.x) * vw, t), ipy = F.iy.filter(idx.y * vh, t);
@@ -55,6 +57,7 @@
     if (!state.pinching && d < PINCH_ON) startPinch(xN, yN);
     else if (state.pinching && d > PINCH_OFF) endPinch();
     else if (state.pinching) movePinch(xN, yN);
+    updateCursor(xN, yN, state.pinching);
     setStatus(state.pinching ? '双指捏 · 捏住了 🤏' : '手势就绪 · 比个捏合 👌');
   }
   function pickRightHand(res) {
@@ -71,6 +74,14 @@
   function endPinch() { state.pinching = false; if (ready()) SS.release(); }
 
   function setStatus(s) { if (statusEl) statusEl.textContent = s; }
+  // 虚拟光标：把捏合点映射到 #stage 屏幕坐标，显示瞄准环（捏住时变实心发光）
+  function updateCursor(xN, yN, pinch) {
+    if (!cursor || !stage) return;
+    cursor.style.left = ((xN + 1) / 2 * stage.clientWidth) + 'px';
+    cursor.style.top = ((1 - yN) / 2 * stage.clientHeight) + 'px';
+    cursor.classList.add('show'); cursor.classList.toggle('pinch', !!pinch);
+  }
+  function hideCursor() { if (cursor) cursor.classList.remove('show', 'pinch'); }
 
   // ---------- 摄像头 + MediaPipe 启停 ----------
   function start() {
@@ -110,7 +121,7 @@
     state.hands = null; resetFilters();
     var s = video.srcObject; if (s && s.getTracks) s.getTracks().forEach(function (tk) { tk.stop(); });
     video.srcObject = null; state.busy = false;
-    preview.classList.remove('on'); toggleBtn.classList.remove('on'); toggleBtn.textContent = '✋ 手势控制'; setStatus('');
+    preview.classList.remove('on'); toggleBtn.classList.remove('on'); toggleBtn.textContent = '✋ 手势控制'; setStatus(''); hideCursor();
   }
   function toggle() { if (state.on) stop(); else start(); }
 
