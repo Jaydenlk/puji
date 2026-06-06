@@ -6,15 +6,16 @@
   'use strict';
 
   // ============ 心情 → 颜色 / 意象 ============
+  // 心情色：从「霓虹多巴胺」降饱和 + 偏暖成柔光陶土色（保留辨识度，封顶约 60% HSL），与暖纸界面相融
   var MOODS = {
-    '内耗': { color: 0x9b8cff, words: ['麻薯', '团子', '毛球', '云朵'], adj: ['塌房的', '纠结的', '硬撑的'] },
-    'emo':  { color: 0x6c7bff, words: ['雨滴', '深海鱼', '夜灯', '布丁'], adj: ['潮湿的', '深夜的', '发蔫的'] },
-    '焦虑': { color: 0xff8e6e, words: ['气球', '弹簧', '闹钟', '汽水'], adj: ['打鼓的', '满电的', '坐不住的'] },
-    '疲惫': { color: 0x8aa0b6, words: ['抱枕', '海绵', '懒虫', '泡芙'], adj: ['没电的', '软趴趴的', '想躺平的'] },
-    '平静': { color: 0x7fd1c1, words: ['汤圆', '月亮', '苔球', '奶冻'], adj: ['温吞的', '圆乎乎的', '刚刚好的'] },
-    '开心': { color: 0xffd166, words: ['橘子', '太阳', '跳跳糖', '蛋黄'], adj: ['冒泡的', '发光的', '蹦跶的'] },
-    '麻了': { color: 0xb0b0b8, words: ['石头', '咸鱼', '面团', '土豆'], adj: ['佛系的', '面无表情的', '咸咸的'] },
-    '委屈': { color: 0xff9fc4, words: ['草莓', '水母', '棉花糖', '桃子'], adj: ['泪汪汪的', '软软的', '需要抱抱的'] }
+    '内耗': { color: 0xa99ce0, words: ['麻薯', '团子', '毛球', '云朵'], adj: ['塌房的', '纠结的', '硬撑的'] },
+    'emo':  { color: 0x8e9bd6, words: ['雨滴', '深海鱼', '夜灯', '布丁'], adj: ['潮湿的', '深夜的', '发蔫的'] },
+    '焦虑': { color: 0xf0a98a, words: ['气球', '弹簧', '闹钟', '汽水'], adj: ['打鼓的', '满电的', '坐不住的'] },
+    '疲惫': { color: 0x9fb0c0, words: ['抱枕', '海绵', '懒虫', '泡芙'], adj: ['没电的', '软趴趴的', '想躺平的'] },
+    '平静': { color: 0x8fcfc0, words: ['汤圆', '月亮', '苔球', '奶冻'], adj: ['温吞的', '圆乎乎的', '刚刚好的'] },
+    '开心': { color: 0xf2c879, words: ['橘子', '太阳', '跳跳糖', '蛋黄'], adj: ['冒泡的', '发光的', '蹦跶的'] },
+    '麻了': { color: 0xc2bcb4, words: ['石头', '咸鱼', '面团', '土豆'], adj: ['佛系的', '面无表情的', '咸咸的'] },
+    '委屈': { color: 0xf0acc6, words: ['草莓', '水母', '棉花糖', '桃子'], adj: ['泪汪汪的', '软软的', '需要抱抱的'] }
   };
   var STYLES = ['毒舌', '呆萌', '丧丧', '中二', '慈祥长辈'];
   var FACE = { neutral: '•‿•', press: '•⌓•', squish: '>﹏<', stretch: '⊙▱⊙', wobble: '＾▿＾' };
@@ -51,21 +52,24 @@
   stage.appendChild(renderer.domElement);
 
   var scene = new THREE.Scene();
-  var camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+  // 正交相机（平行投影）：屏幕↔球面线性一一对应 —— 戳哪儿落哪儿、左右/上下镜像对称，
+  // 消除透视的「斜切感」（用户原话：以为在与自己平行的平面上操作，实际却像斜向平面）。
+  var VIEW = 1.62;                                   // 可见区半高（世界单位）：球半径 1 → 约占 62% 视高，沿用旧取景比例
+  var camera = new THREE.OrthographicCamera(-VIEW, VIEW, VIEW, -VIEW, 0.1, 100);
   camera.position.set(0, 0, 4.6);
 
-  scene.add(new THREE.AmbientLight(0xffffff, 0.35));
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x404060, 0.5));
-  var keyL = new THREE.PointLight(0xffffff, 0.9); keyL.position.set(3, 4, 3); scene.add(keyL);
-  var rimL = new THREE.PointLight(0x88bbff, 0.7); rimL.position.set(-4, -2, 2); scene.add(rimL);
+  scene.add(new THREE.AmbientLight(0xfff3e6, 0.42));                        // 暖白环境光
+  scene.add(new THREE.HemisphereLight(0xfff6ec, 0x8a7866, 0.5));           // 天暖白 / 地暖褐（去冷紫）
+  var keyL = new THREE.PointLight(0xfff4e8, 0.85); keyL.position.set(3, 4, 3); scene.add(keyL);   // 柔暖主光（左上）
+  var rimL = new THREE.PointLight(0xffc9a0, 0.55); rimL.position.set(-4, -2, 2); scene.add(rimL); // 暖桃描边（替代冷蓝 rim）
   var warmL = new THREE.PointLight(0xffd0a0, 0.5); warmL.position.set(0, -3, 4); scene.add(warmL);
 
   // ============ ② 果冻球（indexed 球体 → 平滑法线）============
   var geo = new THREE.SphereGeometry(state.R, 96, 64);
   var basePos = Float32Array.from(geo.attributes.position.array); // 原始位置：reset / 特征计算用
   var material = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 0.32, metalness: 0.0,
-    clearcoat: 0.55, clearcoatRoughness: 0.28, transparent: true, opacity: 0.96  // clearcoat 调低：让多巴胺涂鸦高饱和显色，仍保留果冻光泽
+    color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.0,
+    clearcoat: 0.16, clearcoatRoughness: 0.5, transparent: true, opacity: 0.97  // 哑光陶土/果冻：高 roughness + 极弱 clearcoat（去玻璃高光），治愈系手感
   });
   var ball = new THREE.Mesh(geo, material);
   scene.add(ball);
@@ -157,7 +161,7 @@
     return a;
   })();
   // 在指定 NDC 点形变（显式坐标/速度/模式）→ 鼠标与每只手共用，双手可同时各捏一个点
-  var paintCol = new THREE.Color(0xff2e88).convertSRGBToLinear();  // 🎨 当前画笔色（线性存储，见 fillMood 注释）
+  var paintCol = new THREE.Color(0xef7d57).convertSRGBToLinear();  // 🎨 当前画笔色（默认=暖陶土，线性存储，见 fillMood 注释）
   // 在指定 NDC 点作用（坐标/速度/工具）→ 鼠标与每只手共用。dent/pull/carve 改几何；smooth 磨圆；paint 只改顶点色。
   function deformAt(xN, yN, strength, speed, mode) {
     if (now() < state.frozenUntil) return;              // ✊ 握拳冷却：临时冻结判定，防误伤
@@ -327,7 +331,10 @@
   function resize() {
     var w = stage.clientWidth, h = stage.clientHeight;
     renderer.setSize(w, h, false);
-    camera.aspect = w / h; camera.updateProjectionMatrix();
+    var a = (w / h) || 1;                             // 正交：按宽高比展开左右边界，保证球不被拉伸
+    camera.left = -VIEW * a; camera.right = VIEW * a;
+    camera.top = VIEW; camera.bottom = -VIEW;
+    camera.updateProjectionMatrix();
   }
   window.addEventListener('resize', resize);
 
@@ -447,12 +454,12 @@
   }
   function drawFauxQR(ctx, x, y, s) {
     ctx.fillStyle = '#fff'; ctx.fillRect(x - 10, y - 10, s + 20, s + 20);
-    var n = 11, cell = s / n; ctx.fillStyle = '#15131f';
+    var n = 11, cell = s / n; ctx.fillStyle = '#403a33';
     for (var i = 0; i < n; i++) for (var j = 0; j < n; j++) if (Math.random() > 0.55) ctx.fillRect(x + i * cell, y + j * cell, cell - 1, cell - 1);
     function finder(fx, fy) {
-      ctx.fillStyle = '#15131f'; ctx.fillRect(fx, fy, cell * 3, cell * 3);
+      ctx.fillStyle = '#403a33'; ctx.fillRect(fx, fy, cell * 3, cell * 3);
       ctx.fillStyle = '#fff'; ctx.fillRect(fx + cell * 0.6, fy + cell * 0.6, cell * 1.8, cell * 1.8);
-      ctx.fillStyle = '#15131f'; ctx.fillRect(fx + cell, fy + cell, cell, cell);
+      ctx.fillStyle = '#403a33'; ctx.fillRect(fx + cell, fy + cell, cell, cell);
     }
     finder(x, y); finder(x + cell * (n - 3), y); finder(x, y + cell * (n - 3));
   }
@@ -462,28 +469,28 @@
     var W = 1080, H = 1920, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     var ctx = cv.getContext('2d');
     var col = hexStr(MOODS[state.mood].color);
-    var g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#17141f'); g.addColorStop(1, '#0e0c14');
+    var g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#fffaf2'); g.addColorStop(1, '#f4ece0');  // 暖纸底（替代暗紫黑）
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    var rg = ctx.createRadialGradient(W / 2, 720, 40, W / 2, 720, 640);
-    rg.addColorStop(0, hexA(col, 0.55)); rg.addColorStop(1, hexA(col, 0));
+    var rg = ctx.createRadialGradient(W / 2, 720, 40, W / 2, 720, 660);
+    rg.addColorStop(0, hexA(col, 0.34)); rg.addColorStop(1, hexA(col, 0));   // 球后心情柔光（淡）
     ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 52px "PingFang SC",system-ui,sans-serif';
+    ctx.fillStyle = '#403a33'; ctx.font = 'bold 52px "PingFang SC",system-ui,sans-serif';  // 暖墨标题
     ctx.fillText('SoulSqueeze · 噗叽捏捏', W / 2, 140);
-    ctx.fillStyle = col; ctx.font = '600 34px "PingFang SC",system-ui'; ctx.fillText('今日心情 · ' + state.mood, W / 2, 200);
+    ctx.fillStyle = '#c9744f'; ctx.font = '600 34px "PingFang SC",system-ui'; ctx.fillText('今日心情 · ' + state.mood, W / 2, 200);  // 陶土强调色
     return loadImg(state.lastImage).then(function (img) {
       if (img) { var s = 720; ctx.drawImage(img, (W - s) / 2, 290, s, s); }
-      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 64px "PingFang SC",system-ui';
+      ctx.textAlign = 'center'; ctx.fillStyle = '#403a33'; ctx.font = 'bold 64px "PingFang SC",system-ui';
       ctx.fillText(lastPersona.name, W / 2, 1120);
       ctx.textAlign = 'left';
-      ctx.fillStyle = col; ctx.font = '700 30px "PingFang SC",system-ui'; ctx.fillText('成分表', 150, 1200);
-      ctx.fillStyle = '#cfc9e6'; ctx.font = '30px "PingFang SC",system-ui';
+      ctx.fillStyle = '#c9744f'; ctx.font = '700 30px "PingFang SC",system-ui'; ctx.fillText('成分表', 150, 1200);
+      ctx.fillStyle = '#5a5247'; ctx.font = '30px "PingFang SC",system-ui';
       var yy = 1200;
       lastPersona.ingredients.forEach(function (t) { yy += 48; ctx.fillText('· ' + t, 150, yy); });
-      yy += 76; ctx.fillStyle = col; ctx.font = '700 30px "PingFang SC",system-ui'; ctx.fillText('AI 治愈评语', 150, yy);
-      ctx.fillStyle = '#efeaff'; ctx.font = '30px "PingFang SC",system-ui';
+      yy += 76; ctx.fillStyle = '#c9744f'; ctx.font = '700 30px "PingFang SC",system-ui'; ctx.fillText('AI 治愈评语', 150, yy);
+      ctx.fillStyle = '#403a33'; ctx.font = '30px "PingFang SC",system-ui';
       wrapText(ctx, lastPersona.comment, 150, yy + 52, W - 300, 46);
-      ctx.textAlign = 'center'; ctx.fillStyle = '#7a7490'; ctx.font = '26px system-ui';
+      ctx.textAlign = 'center'; ctx.fillStyle = '#8a7d6b'; ctx.font = '26px system-ui';
       ctx.fillText('扫码，也捏一个属于你的今天', W / 2, H - 160);
       drawFauxQR(ctx, W / 2 - 70, H - 130, 140);
       return cv;
@@ -546,13 +553,13 @@
     state.pressCount = state.lastPressT = state.gapSum = state.gapCount = 0;
     state.activeCount = 0; state.pressing = false;      // 清掉可能残留的活跃触点
     state.frozenUntil = 0; state._shifting = false; state._prevMode = null; setTool('dent', false); // 冻结解除、工具回「戳」、Shift 态清空
-    setFace('neutral'); syncShare();
+    setFace('neutral'); syncShare(); closeToolPanel();  // 重置时也收起工具面板，避免停在旧高亮态
     emit('reset', {});                                  // evolve 据此清空成形度/萌点
   }
 
   // ============ 工具盘 / 调色板 / 全息 HUD / 手势响应 ============
   // 工具模型：state.mode 持「工具身份」。dent/pull/carve/smooth 改几何（pull 反向、carve 窄深、smooth 磨圆）；
-  // paint 只改顶点色、不动几何。🖐 张掌在「戳→拉→刻刀」三件塑形工具间循环（磨圆/画笔靠按钮选）。
+  // paint 只改顶点色、不动几何。🖐 张掌持握 ~380ms → 打开右上角工具面板「看着选」（取代盲切循环）；磨圆/画笔同样在面板/工具条里选。
   var TOOL_LABEL = { dent: '戳 📥', pull: '拉 📤', carve: '刻刀 🔪', smooth: '磨圆 🫧', paint: '画笔 🎨' };
   var CYCLE = ['dent', 'pull', 'carve'];                 // 🖐 张掌循环顺序
   var hudEl = document.createElement('div'); hudEl.id = 'hud'; hudEl.className = 'hud'; stage.appendChild(hudEl);
@@ -561,7 +568,7 @@
     clearTimeout(showHud._t); showHud._t = setTimeout(function () { hudEl.classList.remove('show'); }, 1100);
   }
   // 🎨 调色板（多巴胺色，选画笔时显示）
-  var DOPA = ['#ff2e88', '#ff7a00', '#ffe600', '#3ddc4a', '#00e5ff', '#7b6cff', '#ff5ec4', '#ffffff'];
+  var DOPA = ['#ef7d57', '#f4a259', '#f6c66b', '#8fbf8f', '#7fcabb', '#9aa0e0', '#e88fb0', '#fff7ec'];  // 蜡笔/水粉色：仍多彩可创作，但偏暖降饱和，配暖纸不刺眼
   var palette = document.createElement('div'); palette.id = 'palette'; palette.className = 'palette';
   DOPA.forEach(function (hex, i) {
     var s = document.createElement('button'); s.className = 'swatch' + (i === 0 ? ' on' : '');
@@ -582,13 +589,32 @@
     });
     stage.setAttribute('data-tool', tool);               // 驱动光标形态（刻刀 → 小刀图案）
     palette.classList.toggle('show', tool === 'paint');
+    if (toolDockCur) toolDockCur.textContent = TOOL_LABEL[tool];   // 右上角入口同步显示当前工具
     if (announce) showHud('已切换至：' + TOOL_LABEL[tool]);
   }
-  function toggleMode() {                                // 🖐 张掌：戳 → 拉 → 刻刀 循环（磨圆/画笔态 → 回到戳）
+  function toggleMode() {                                // 戳 → 拉 → 刻刀 循环（保留给调试/E2E；手势已改为「打开面板看着选」）
     var next = CYCLE[(CYCLE.indexOf(state.mode) + 1) % CYCLE.length];
-    setTool(next, false); showHud('已手势切换至：' + TOOL_LABEL[next]);
+    setTool(next, false); showHud('已切换至：' + TOOL_LABEL[next]);
   }
   function freeze(ms) { state.frozenUntil = now() + (ms || 300); }   // ✊ 握拳：冻结形变（防误触冷却）
+
+  // 🧰 工具面板：右上角单独入口。点按 toolToggle 或 🖐 张掌手势打开 → 看着选工具（取代盲切循环）
+  var toolDock = document.getElementById('toolDock'), toolPanel = document.getElementById('toolPanel');
+  var toolToggleBtn = document.getElementById('toolToggle'), toolDockCur = document.getElementById('toolDockCur');
+  var _panelOpenedAt = 0;                                // 开面板时间戳：避免「手势刚开面板」被同一串指针事件立刻误关
+  function toolPanelOpen() { return !!(toolPanel && toolPanel.classList.contains('open')); }
+  function openToolPanel(v) {
+    if (!toolPanel) return;
+    var show = (v === undefined) ? true : !!v;
+    if (!show && toolPanel.contains(document.activeElement)) document.activeElement.blur();  // 收起前移走焦点，避免 aria-hidden 罩住聚焦元素（a11y）
+    toolPanel.classList.toggle('open', show);
+    toolPanel.setAttribute('aria-hidden', show ? 'false' : 'true');
+    if (toolDock) toolDock.classList.toggle('open', show);
+    if (toolToggleBtn) toolToggleBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+    if (show) _panelOpenedAt = now();
+  }
+  function closeToolPanel() { openToolPanel(false); }
+  function toggleToolPanel() { openToolPanel(!toolPanelOpen()); }
 
   // ============ 接线 ============
   document.getElementById('genBtn').onclick = showCard;
@@ -596,7 +622,11 @@
   document.getElementById('stlBtn').onclick = exportSTL;
   document.getElementById('resetBtn').onclick = reset;
   Array.prototype.forEach.call(document.querySelectorAll('.tool-chip'), function (b) {
-    b.onclick = function () { setTool(b.getAttribute('data-tool'), true); };
+    b.onclick = function () { setTool(b.getAttribute('data-tool'), true); closeToolPanel(); };  // 选完即收起面板
+  });
+  if (toolToggleBtn) toolToggleBtn.onclick = toggleToolPanel;
+  document.addEventListener('pointerdown', function (e) {   // 点面板外任意处 → 收起（开面板 200ms 内不收，避开手势开面板的同串指针事件）
+    if (toolPanelOpen() && toolDock && !toolDock.contains(e.target) && now() - _panelOpenedAt > 200) closeToolPanel();
   });
   document.getElementById('muteBtn').onclick = function (e) {
     state.muted = !state.muted; e.target.textContent = state.muted ? '🔇 静音' : '🔊 音效';
@@ -623,6 +653,8 @@
     begin: beginTouch, end: endTouch, kneadAt: kneadAt,
     // 手势词汇响应：🖐张掌切模式 / ✊握拳冻结 / 选工具（戳/拉/刻刀）
     toggleMode: toggleMode, freeze: freeze, setTool: setTool, setPaint: setPaint,
+    // 🧰 工具面板（右上角入口 / 🖐 手势打开 → 看着选）：供 gestures.js 在面板打开时把捏合转为「点选工具」
+    openToolPanel: openToolPanel, closeToolPanel: closeToolPanel, toggleToolPanel: toggleToolPanel, toolPanelOpen: toolPanelOpen,
     // 调试/E2E：查涂鸦顶点数 / 某顶点颜色 / 顶点总数
     _dbg: { painted: function () { var n = 0; for (var i = 0; i < painted.length; i++) n += painted[i]; return n; }, colorAt: function (i) { var c = geo.attributes.color; return [+c.getX(i).toFixed(2), +c.getY(i).toFixed(2), +c.getZ(i).toFixed(2)]; }, nverts: function () { return geo.attributes.position.count; },
       ballRotY: function () { return ball.rotation.y; }, setRotY: function (r) { ball.rotation.y = r; ball.updateMatrixWorld(true); },
@@ -634,5 +666,5 @@
   };
 
   // 启动
-  buildMoodBar(); setTool('dent', false); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); syncShare(); animate();
+  buildMoodBar(); setTool('dent', false); resize(); requestAnimationFrame(resize); Input.bindMouse(renderer.domElement); setFace('neutral'); syncShare(); animate();
 })();
