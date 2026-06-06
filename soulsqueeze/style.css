@@ -154,9 +154,11 @@ body::before{
 .gesture-preview.on{display:block}
 .gesture-video{display:block;width:176px;height:132px;object-fit:cover;transform:scaleX(-1);background:var(--surface-2)}
 .gesture-status{padding:7px 10px;font-size:12px;color:var(--sub);text-align:center;border-top:1px solid var(--line);min-height:18px}
-.gesture-cursor{position:absolute;width:46px;height:46px;border:3px solid var(--accent);border-radius:50%;background:rgba(227,147,107,.14);box-shadow:var(--shadow-1);pointer-events:none;display:none;z-index:6;transform:translate(-50%,-50%);transition:width .12s,height .12s,background .12s}
+.gesture-cursor{position:absolute;width:46px;height:46px;border:3px solid var(--accent);border-radius:50%;background:rgba(227,147,107,.14);box-shadow:var(--shadow-1);pointer-events:none;display:none;z-index:14;transform:translate(-50%,-50%);transition:width .12s,height .12s,background .12s}
 .gesture-cursor.show{display:block}
 .gesture-cursor.pinch{width:26px;height:26px;background:var(--accent);box-shadow:var(--shadow-2)}
+.gesture-cursor.rot{width:40px;height:40px;border-color:var(--sage);background:rgba(143,179,154,.16)}
+.gesture-cursor.rot::after{content:'\21bb';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:20px;color:var(--sage);font-weight:800;font-family:'Segoe UI Symbol','Apple Symbols','Noto Sans Symbols',sans-serif}
 
 /* 🐣 蜕变：成形度 + Q 版生物 + 爆浆 juice */
 .ev-meter{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:9px;z-index:7;pointer-events:none;font-size:12px;color:var(--sub);background:rgba(255,253,249,.7);padding:5px 13px;border-radius:999px;box-shadow:var(--shadow-1)}
@@ -220,6 +222,7 @@ body::before{
 
 /* 🔪 工具盘选中态 + 🖐 HUD 文字（陶土胶囊，无辉光） */
 .tool-chip.on{color:var(--on-accent);background:var(--accent);box-shadow:var(--shadow-1),var(--hi);font-weight:700}
+.tool-chip.gesture-hover{background:var(--accent-soft);box-shadow:0 0 0 2px var(--accent-deep),var(--hi)}  /* 手势光标悬停高亮：捏一下就选它 */
 .hud{position:absolute;left:50%;top:36%;transform:translate(-50%,-12px);pointer-events:none;z-index:8;font-family:var(--font-display);font-weight:800;font-size:21px;letter-spacing:.5px;color:var(--ink);background:var(--surface);border-radius:16px;padding:10px 20px;opacity:0;transition:opacity .2s ease,transform .2s ease;white-space:nowrap;box-shadow:var(--shadow-2),var(--hi)}
 .hud.show{opacity:1;transform:translate(-50%,0)}
 

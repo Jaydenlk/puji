@@ -28,7 +28,7 @@
     spSum: 0, spCount: 0, spMax: 0, dents: 0, pulls: 0,
     pressCount: 0, lastPressT: 0, gapSum: 0, gapCount: 0,
     activeCount: 0,                                      // 活跃指针数（鼠标/每只手各算一个）→ 双手可同时捏
-    frozenUntil: 0,                                      // ✊ 握拳冷却到期时间戳（now < 此值时形变冻结）
+    frozenUntil: 0,                                      // 形变冻结到期时间戳（SS.freeze 调试钩子用；✊ 握拳已改为旋转）
     ballScreen: { cx: 0, cy: 0, r: 1 }                   // 球的屏幕中心+半径，evolve 萌点覆盖层用来贴球
   };
   var lastPersona = null;
@@ -96,14 +96,20 @@
       this._t = t; this.xN = xN; this.yN = yN;
     },
     bindMouse: function (el) {
-      var self = this;
+      var self = this; self._rot = null;
       function toN(e) {
         var r = el.getBoundingClientRect();
         self.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1));
       }
-      el.addEventListener('pointerdown', function (e) { toN(e); self.speed = 0; self.active = true; onPressStart(); try { el.setPointerCapture(e.pointerId); } catch (x) {} });
-      el.addEventListener('pointermove', function (e) { toN(e); if (self.active) onPressMove(); });
-      function up() { self.active = false; onPressEnd(); }
+      el.addEventListener('pointerdown', function (e) {
+        if (e.button === 2) { self._rot = { x: e.clientX, y: e.clientY }; try { el.setPointerCapture(e.pointerId); } catch (x) {} return; }  // 🖱️ 右键拖拽 = 旋转模型（不捏）
+        toN(e); self.speed = 0; self.active = true; onPressStart(); try { el.setPointerCapture(e.pointerId); } catch (x) {}
+      });
+      el.addEventListener('pointermove', function (e) {
+        if (self._rot) { var r = el.getBoundingClientRect(); rotateBall((e.clientX - self._rot.x) / r.width, -(e.clientY - self._rot.y) / r.height); self._rot.x = e.clientX; self._rot.y = e.clientY; return; }  // 半屏拖 ≈ 0.5 → 约 90°，不晕
+        toN(e); if (self.active) onPressMove();
+      });
+      function up() { self._rot = null; if (self.active) { self.active = false; onPressEnd(); } }  // 始终清旋转态；仅在确有按压时收尾，避免卡 active
       el.addEventListener('pointerup', up);
       el.addEventListener('pointercancel', up);
       el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
@@ -164,7 +170,7 @@
   var paintCol = new THREE.Color(0xef7d57).convertSRGBToLinear();  // 🎨 当前画笔色（默认=暖陶土，线性存储，见 fillMood 注释）
   // 在指定 NDC 点作用（坐标/速度/工具）→ 鼠标与每只手共用。dent/pull/carve 改几何；smooth 磨圆；paint 只改顶点色。
   function deformAt(xN, yN, strength, speed, mode) {
-    if (now() < state.frozenUntil) return;              // ✊ 握拳冷却：临时冻结判定，防误伤
+    if (now() < state.frozenUntil) return;              // freeze 冷却：临时冻结形变（SS.freeze 调试钩子；✊ 握拳已改旋转）
     ball.updateMatrixWorld();                            // 取最新世界矩阵：raycast 与 worldToLocal 用同一矩阵、与所见一致（不依赖帧时序）
     ndc.set(xN, yN);
     raycaster.setFromCamera(ndc, camera);
@@ -596,7 +602,14 @@
     var next = CYCLE[(CYCLE.indexOf(state.mode) + 1) % CYCLE.length];
     setTool(next, false); showHud('已切换至：' + TOOL_LABEL[next]);
   }
-  function freeze(ms) { state.frozenUntil = now() + (ms || 300); }   // ✊ 握拳：冻结形变（防误触冷却）
+  function freeze(ms) { state.frozenUntil = now() + (ms || 300); }   // 冻结形变（✊ 现改为旋转；freeze 仅留作 SS 调试钩子）
+  var ROT = 3.2;                                                     // 旋转灵敏度：半屏拖拽 ≈ 90°
+  var ROT_X_CLAMP = 1.3;                                            // X 轴限幅（弧度）：避免翻底朝天（±74°）
+  function rotateBall(dxN, dyN) {                                    // ✊ 手势 / 🖱️ 右键拖拽：抓住转模型（用户主控，非 idle 自转）
+    ball.rotation.y += dxN * ROT;                                    // 左右拖 = 转看侧面/背面（turntable）
+    ball.rotation.x = Math.max(-ROT_X_CLAMP, Math.min(ROT_X_CLAMP, ball.rotation.x + dyN * ROT));  // 上下拖 = 看顶/底，限幅避免翻底朝天
+    ball.updateMatrixWorld();                                        // 立即刷新世界矩阵：下一次 raycast/worldToLocal 与所见一致（戳哪儿仍落哪儿）
+  }
 
   // 🧰 工具面板：右上角单独入口。点按 toolToggle 或 🖐 张掌手势打开 → 看着选工具（取代盲切循环）
   var toolDock = document.getElementById('toolDock'), toolPanel = document.getElementById('toolPanel');
@@ -651,13 +664,13 @@
     input: Input, press: onPressStart, move: onPressMove, release: onPressEnd,
     // 多触点 seam（双手）：begin/end 管一只手的按下/松开，kneadAt 每帧驱动该手的捏点（独立于单指针 press/move/release）
     begin: beginTouch, end: endTouch, kneadAt: kneadAt,
-    // 手势词汇响应：🖐张掌切模式 / ✊握拳冻结 / 选工具（戳/拉/刻刀）
-    toggleMode: toggleMode, freeze: freeze, setTool: setTool, setPaint: setPaint,
+    // 手势词汇响应：🖐张掌打开工具面板 / ✊握拳旋转模型(rotate) / 选工具（戳/拉/刻刀）
+    toggleMode: toggleMode, freeze: freeze, rotate: rotateBall, setTool: setTool, setPaint: setPaint,
     // 🧰 工具面板（右上角入口 / 🖐 手势打开 → 看着选）：供 gestures.js 在面板打开时把捏合转为「点选工具」
     openToolPanel: openToolPanel, closeToolPanel: closeToolPanel, toggleToolPanel: toggleToolPanel, toolPanelOpen: toolPanelOpen,
     // 调试/E2E：查涂鸦顶点数 / 某顶点颜色 / 顶点总数
     _dbg: { painted: function () { var n = 0; for (var i = 0; i < painted.length; i++) n += painted[i]; return n; }, colorAt: function (i) { var c = geo.attributes.color; return [+c.getX(i).toFixed(2), +c.getY(i).toFixed(2), +c.getZ(i).toFixed(2)]; }, nverts: function () { return geo.attributes.position.count; },
-      ballRotY: function () { return ball.rotation.y; }, setRotY: function (r) { ball.rotation.y = r; ball.updateMatrixWorld(true); },
+      ballRotY: function () { return ball.rotation.y; }, ballRotX: function () { return ball.rotation.x; }, setRotY: function (r) { ball.rotation.y = r; ball.updateMatrixWorld(true); },
       // 形变最大的顶点的局部坐标（验证「戳哪儿落哪儿」是否随旋转正确映射）
       maxMovedLocal: function () { var p = geo.attributes.position, bi = -1, bd = -1; for (var i = 0; i < p.count; i++) { var dx = p.getX(i) - basePos[i * 3], dy = p.getY(i) - basePos[i * 3 + 1], dz = p.getZ(i) - basePos[i * 3 + 2], d = dx * dx + dy * dy + dz * dz; if (d > bd) { bd = d; bi = i; } } return { i: bi, local: [+p.getX(bi).toFixed(3), +p.getY(bi).toFixed(3), +p.getZ(bi).toFixed(3)] }; } },
     // 事件 seam：evolve.js 订阅形变/按压/松手/重置，驱动蜕变与反馈，互不侵入
