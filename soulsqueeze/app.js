@@ -27,6 +27,7 @@
     spSum: 0, spCount: 0, spMax: 0, dents: 0, pulls: 0,
     pressCount: 0, lastPressT: 0, gapSum: 0, gapCount: 0,
     activeCount: 0,                                      // 活跃指针数（鼠标/每只手各算一个）→ 双手可同时捏
+    frozenUntil: 0,                                      // ✊ 握拳冷却到期时间戳（now < 此值时形变冻结）
     ballScreen: { cx: 0, cy: 0, r: 1 }                   // 球的屏幕中心+半径，evolve 萌点覆盖层用来贴球
   };
   var lastPersona = null;
@@ -102,10 +103,13 @@
 
   // 触点生命周期（鼠标/每只手各一次）。activeCount 让双手同时捏不互相打断，最后一个松手才回弹定形。
   function beginTouch() {
-    state.activeCount++; state.pressing = true; state.strokes++; state.lastInteract = now();
-    var t = now();
-    if (state.lastPressT) { state.gapSum += t - state.lastPressT; state.gapCount++; }  // 节奏/犹豫
-    state.lastPressT = t; state.pressCount++;
+    state.activeCount++; state.pressing = true; state.lastInteract = now();
+    if (now() >= state.frozenUntil) {                   // 冻结期间不计入捏的笔数/节奏，避免「空笔」污染人格统计
+      state.strokes++;
+      var t = now();
+      if (state.lastPressT) { state.gapSum += t - state.lastPressT; state.gapCount++; }  // 节奏/犹豫
+      state.lastPressT = t; state.pressCount++;
+    }
     ensureAudio(); emit('press', {});
   }
   function endTouch(speed) {
@@ -133,14 +137,18 @@
   var MINR = 0.45, MAXR = 1.55, normalsDirty = false;
   // 在指定 NDC 点形变（显式坐标/速度/模式）→ 鼠标与每只手共用，双手可同时各捏一个点
   function deformAt(xN, yN, strength, speed, mode) {
+    if (now() < state.frozenUntil) return;              // ✊ 握拳冷却：临时冻结形变判定，防误伤
     ndc.set(xN, yN);
     raycaster.setFromCamera(ndc, camera);
     var hits = raycaster.intersectObject(ball, false);
     if (!hits.length) return;
     var hit = hits[0].point.clone();
     ball.worldToLocal(hit);
-    var infl = 0.5 * state.R, inflSq = infl * infl;
-    var step = 0.022 * state.R * strength * (mode === 'pull' ? -1 : 1); // dent 向内
+    // 🔪 刻刀：影响半径强缩到 40% + 单帧位移加大 → 在圆润底座上切出窄而深的刻痕（向内，夹紧保证可打印）
+    var carve = (mode === 'carve');
+    var infl = (carve ? 0.2 : 0.5) * state.R, inflSq = infl * infl;
+    var step = (carve ? 0.05 : 0.022) * state.R * strength * (mode === 'pull' ? -1 : 1); // dent/carve 向内
+    var minR = (carve ? 0.34 : MINR) * state.R;         // 刻刀可切更深（仍 > 0 防穿心，STL 安全）
     var pos = geo.attributes.position;
     for (var i = 0; i < pos.count; i++) {
       tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
@@ -148,7 +156,7 @@
       if (d2 >= inflSq) continue;                       // 平方比较，被跳过的多数顶点省一次 sqrt
       var falloff = 0.5 * (Math.cos(Math.PI * Math.sqrt(d2) / infl) + 1);
       var len = tmp.length() || 1e-6;
-      var nl = Math.max(MINR, Math.min(MAXR, len - step * falloff));
+      var nl = Math.max(minR, Math.min(MAXR, len - step * falloff));
       tmp.multiplyScalar(nl / len);
       pos.setXYZ(i, tmp.x, tmp.y, tmp.z);
     }
@@ -479,25 +487,51 @@
     state.spSum = state.spCount = state.spMax = state.dents = state.pulls = 0; // 捏法统计归零
     state.pressCount = state.lastPressT = state.gapSum = state.gapCount = 0;
     state.activeCount = 0; state.pressing = false;      // 清掉可能残留的活跃触点
+    state.frozenUntil = 0; state._shifting = false; state._prevMode = null; setTool('dent', false); // 冻结解除、工具回「戳」、Shift 态清空
     setFace('neutral'); syncShare();
     emit('reset', {});                                  // evolve 据此清空成形度/萌点
   }
+
+  // ============ 工具盘 / 全息 HUD / 手势响应 ============
+  // 工具模型：state.mode 持「工具身份」（dent/pull/carve）；pull 反转位移方向，carve 半径更小、切更深。
+  // （🎨 画笔=下一批：着色不动几何，会作为独立工具加入，不与方向耦合。）
+  var TOOL_LABEL = { dent: '戳模式 📥', pull: '拉模式 📤', carve: '刻刀 🔪' };
+  var hudEl = document.createElement('div'); hudEl.id = 'hud'; hudEl.className = 'hud'; stage.appendChild(hudEl);
+  function showHud(text) {                               // 屏幕中央弹一行全息字，自动淡出
+    hudEl.textContent = text; hudEl.classList.add('show');
+    clearTimeout(showHud._t); showHud._t = setTimeout(function () { hudEl.classList.remove('show'); }, 1100);
+  }
+  function setTool(tool, announce) {                     // 选工具：state.mode + 工具条高亮（announce 时弹 HUD）
+    if (!TOOL_LABEL[tool]) return;
+    state.mode = tool;
+    Array.prototype.forEach.call(document.querySelectorAll('.tool-chip'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-tool') === tool);
+    });
+    if (announce) showHud('已切换至：' + TOOL_LABEL[tool]);
+  }
+  function toggleMode() {                                // 🖐 张掌：在 戳/拉 之间切（刻刀态也回到戳/拉）
+    var next = state.mode === 'pull' ? 'dent' : 'pull';
+    setTool(next, false); showHud('已手势切换至：' + (next === 'pull' ? '拉模式 📤' : '戳模式 📥'));
+  }
+  function freeze(ms) { state.frozenUntil = now() + (ms || 300); }   // ✊ 握拳：冻结形变（防误触冷却）
 
   // ============ 接线 ============
   document.getElementById('genBtn').onclick = showCard;
   document.getElementById('shareBtn').onclick = shareCard;
   document.getElementById('stlBtn').onclick = exportSTL;
   document.getElementById('resetBtn').onclick = reset;
-  document.getElementById('modeBtn').onclick = function (e) {
-    state.mode = state.mode === 'dent' ? 'pull' : 'dent';
-    e.target.textContent = state.mode === 'dent' ? '模式：戳 ●' : '模式：拉 ○';
-  };
+  Array.prototype.forEach.call(document.querySelectorAll('.tool-chip'), function (b) {
+    b.onclick = function () { setTool(b.getAttribute('data-tool'), true); };
+  });
   document.getElementById('muteBtn').onclick = function (e) {
     state.muted = !state.muted; e.target.textContent = state.muted ? '🔇 静音' : '🔊 音效';
   };
   document.getElementById('cardClose').onclick = function () { document.getElementById('cardModal').classList.remove('show'); };
-  window.addEventListener('keydown', function (e) { if (e.key === 'Shift') state.mode = 'pull'; });
-  window.addEventListener('keyup', function (e) { if (e.key === 'Shift') state.mode = 'dent'; });
+  function shiftOn() { if (!state._shifting) { state._shifting = true; state._prevMode = state.mode; setTool('pull', false); } } // 按住 Shift 临时拉
+  function shiftOff() { if (state._shifting) { state._shifting = false; setTool(state._prevMode || 'dent', false); state._prevMode = null; } }
+  window.addEventListener('keydown', function (e) { if (e.key === 'Shift') shiftOn(); });
+  window.addEventListener('keyup', function (e) { if (e.key === 'Shift') shiftOff(); });
+  window.addEventListener('blur', shiftOff);            // 失焦兜底：补发 Shift 松开，避免卡在拉模式
 
   // 控制台调试/演示用：SS.mess() 随机捏一捏、SS.generate() 出卡片
   window.SS = {
@@ -510,11 +544,13 @@
     input: Input, press: onPressStart, move: onPressMove, release: onPressEnd,
     // 多触点 seam（双手）：begin/end 管一只手的按下/松开，kneadAt 每帧驱动该手的捏点（独立于单指针 press/move/release）
     begin: beginTouch, end: endTouch, kneadAt: kneadAt,
+    // 手势词汇响应：🖐张掌切模式 / ✊握拳冻结 / 选工具（戳/拉/刻刀）
+    toggleMode: toggleMode, freeze: freeze, setTool: setTool,
     // 事件 seam：evolve.js 订阅形变/按压/松手/重置，驱动蜕变与反馈，互不侵入
     on: on, onDeform: function (fn) { on('deform', fn); }, onPress: function (fn) { on('press', fn); },
     onRelease: function (fn) { on('release', fn); }, onReset: function (fn) { on('reset', fn); }
   };
 
   // 启动
-  buildMoodBar(); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); syncShare(); animate();
+  buildMoodBar(); setTool('dent', false); resize(); Input.bindMouse(renderer.domElement); setFace('neutral'); syncShare(); animate();
 })();

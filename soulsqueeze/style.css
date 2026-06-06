@@ -157,3 +157,9 @@ body{
 @media (prefers-reduced-motion: reduce){
   .ev-sparkles path,.ev-creature.settled,.btn.ev-pulse,.ev-meter.done .ev-meter-fill{animation:none!important}
 }
+
+/* 🔪 工具盘选中态 + 🖐 全息 HUD 文字 */
+.tool-chip.on{border-color:var(--accent);color:#fff;background:#231d3a;box-shadow:0 0 14px -4px var(--accent)}
+.hud{position:absolute;left:50%;top:36%;transform:translate(-50%,-12px);pointer-events:none;z-index:8;font-weight:800;font-size:22px;letter-spacing:2px;color:#cfeaff;text-shadow:0 0 10px rgba(127,209,193,.9),0 0 26px rgba(123,108,255,.7);background:rgba(12,16,24,.34);border:1px solid rgba(127,209,193,.45);border-radius:14px;padding:10px 20px;opacity:0;transition:opacity .18s ease,transform .18s ease;backdrop-filter:blur(3px);white-space:nowrap}
+.hud.show{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion: reduce){ .hud{transition-duration:.01ms!important} }
