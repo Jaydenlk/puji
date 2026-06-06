@@ -26,6 +26,7 @@
     // 捏法动态：喂给「懂我」逆向人格 + evolve 实时解读（读你「怎么捏」，不只看「捏成啥」）
     spSum: 0, spCount: 0, spMax: 0, dents: 0, pulls: 0,
     pressCount: 0, lastPressT: 0, gapSum: 0, gapCount: 0,
+    activeCount: 0,                                      // 活跃指针数（鼠标/每只手各算一个）→ 双手可同时捏
     ballScreen: { cx: 0, cy: 0, r: 1 }                   // 球的屏幕中心+半径，evolve 萌点覆盖层用来贴球
   };
   var lastPersona = null;
@@ -99,15 +100,25 @@
   var ndc = new THREE.Vector2();
   var tmp = new THREE.Vector3();
 
-  function onPressStart() {
-    state.pressing = true; state.strokes++; state.lastInteract = now();
+  // 触点生命周期（鼠标/每只手各一次）。activeCount 让双手同时捏不互相打断，最后一个松手才回弹定形。
+  function beginTouch() {
+    state.activeCount++; state.pressing = true; state.strokes++; state.lastInteract = now();
     var t = now();
     if (state.lastPressT) { state.gapSum += t - state.lastPressT; state.gapCount++; }  // 节奏/犹豫
     state.lastPressT = t; state.pressCount++;
-    ensureAudio();
-    emit('press', {});
-    deformAtPointer(0.9);
+    ensureAudio(); emit('press', {});
   }
+  function endTouch(speed) {
+    var was = state.activeCount;                         // reset 后可能收到滞后的 end：was===0 时全部跳过，不发滞后回弹/事件
+    state.activeCount = Math.max(0, was - 1); state.lastInteract = now();
+    if (was > 0 && state.activeCount === 0) {            // 最后一个真实触点离开才 Duang（弹完照样定形，不破 No-Undo）
+      state.pressing = false;
+      state.jiggleT = 0; state.jiggleAmp = Math.min(0.12 + speed * 0.01, 0.32);
+      setFace('wobble'); setTimeout(function () { setFace('neutral'); }, 480);
+    }
+    if (was > 0) emit('release', { speed: speed });
+  }
+  function onPressStart() { beginTouch(); deformAtPointer(0.9); }
   function onPressMove() {
     state.lastInteract = now();
     var sp = Input.speed;
@@ -116,26 +127,20 @@
     clearTimeout(onPressMove._t);
     onPressMove._t = setTimeout(function () { setFace('neutral'); }, 220);
   }
-  function onPressEnd() {
-    state.pressing = false; state.lastInteract = now();
-    state.jiggleT = 0;                                  // 松手 Duang 一下（弹完照样定形，不破 No-Undo）
-    state.jiggleAmp = Math.min(0.12 + Input.speed * 0.01, 0.32);
-    setFace('wobble');
-    setTimeout(function () { setFace('neutral'); }, 480);
-    emit('release', { speed: Input.speed });
-  }
+  function onPressEnd() { endTouch(Input.speed); }
 
   // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
   var MINR = 0.45, MAXR = 1.55, normalsDirty = false;
-  function deformAtPointer(strength) {
-    ndc.set(Input.xN, Input.yN);
+  // 在指定 NDC 点形变（显式坐标/速度/模式）→ 鼠标与每只手共用，双手可同时各捏一个点
+  function deformAt(xN, yN, strength, speed, mode) {
+    ndc.set(xN, yN);
     raycaster.setFromCamera(ndc, camera);
     var hits = raycaster.intersectObject(ball, false);
     if (!hits.length) return;
     var hit = hits[0].point.clone();
     ball.worldToLocal(hit);
     var infl = 0.5 * state.R, inflSq = infl * infl;
-    var step = 0.022 * state.R * strength * (state.mode === 'pull' ? -1 : 1); // dent 向内
+    var step = 0.022 * state.R * strength * (mode === 'pull' ? -1 : 1); // dent 向内
     var pos = geo.attributes.position;
     for (var i = 0; i < pos.count; i++) {
       tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
@@ -151,11 +156,16 @@
     geo.computeBoundingSphere();                        // 包围球随时新鲜（raycast 依赖）；法线重算节流到每帧
     normalsDirty = true;
     // 捏法统计（仅真正命中形变时累积）→ kneadStyle() 逆向「你怎么捏」
-    var sp = Input.speed;
-    state.spSum += sp; state.spCount++; if (sp > state.spMax) state.spMax = sp;
-    if (state.mode === 'pull') state.pulls++; else state.dents++;
-    playSquish();
-    emit('deform', { xN: Input.xN, yN: Input.yN, speed: sp, mode: state.mode, strength: strength });
+    state.spSum += speed; state.spCount++; if (speed > state.spMax) state.spMax = speed;
+    if (mode === 'pull') state.pulls++; else state.dents++;
+    playSquish(speed);
+    emit('deform', { xN: xN, yN: yN, speed: speed, mode: mode, strength: strength });
+  }
+  function deformAtPointer(strength) { deformAt(Input.xN, Input.yN, strength, Input.speed, state.mode); }
+  // 外部 provider 连续驱动一个捏点（手势每帧、每只手各调一次）——独立于 press/release 生命周期
+  function kneadAt(xN, yN, speed, mode) {
+    state.lastInteract = now();
+    deformAt(xN, yN, 0.6 + Math.min(speed * 0.04, 1.4), speed, mode || state.mode);
   }
 
   // ============ 会变的脸 ============
@@ -187,15 +197,15 @@
       for (var i = 0; i < n; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / n);
     } catch (e) { actx = null; }
   }
-  function playSquish() {
+  function playSquish(speed) {
     if (!actx || state.muted) return;
     var t = now(); if (t - lastSnd < 60) return; lastSnd = t;
     try {
       var src = actx.createBufferSource(); src.buffer = noiseBuf;
-      src.playbackRate.value = 0.7 + Math.min(Input.speed * 0.05, 1.6);
+      src.playbackRate.value = 0.7 + Math.min(speed * 0.05, 1.6);
       var lp = actx.createBiquadFilter(); lp.type = 'lowpass';
-      lp.frequency.value = 500 + Math.min(Input.speed * 60, 2500);
-      var g = actx.createGain(); g.gain.value = Math.min(0.05 + Input.speed * 0.006, 0.18);
+      lp.frequency.value = 500 + Math.min(speed * 60, 2500);
+      var g = actx.createGain(); g.gain.value = Math.min(0.05 + speed * 0.006, 0.18);
       src.connect(lp); lp.connect(g); g.connect(actx.destination);
       src.start();
     } catch (e) {}
@@ -468,6 +478,7 @@
     state.strokes = 0; state.jiggleT = 999; lastPersona = null;
     state.spSum = state.spCount = state.spMax = state.dents = state.pulls = 0; // 捏法统计归零
     state.pressCount = state.lastPressT = state.gapSum = state.gapCount = 0;
+    state.activeCount = 0; state.pressing = false;      // 清掉可能残留的活跃触点
     setFace('neutral'); syncShare();
     emit('reset', {});                                  // evolve 据此清空成形度/萌点
   }
@@ -497,6 +508,8 @@
     mood: function () { return MOODS[state.mood]; }, ding: ding,
     // 输入 seam：外部 provider（手势/摄像头）驱动同一套形变 —— set 写归一化坐标，press/move/release 走捏的生命周期
     input: Input, press: onPressStart, move: onPressMove, release: onPressEnd,
+    // 多触点 seam（双手）：begin/end 管一只手的按下/松开，kneadAt 每帧驱动该手的捏点（独立于单指针 press/move/release）
+    begin: beginTouch, end: endTouch, kneadAt: kneadAt,
     // 事件 seam：evolve.js 订阅形变/按压/松手/重置，驱动蜕变与反馈，互不侵入
     on: on, onDeform: function (fn) { on('deform', fn); }, onPress: function (fn) { on('press', fn); },
     onRelease: function (fn) { on('release', fn); }, onReset: function (fn) { on('reset', fn); }
