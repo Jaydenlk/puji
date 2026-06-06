@@ -15,7 +15,7 @@
   function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
   var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   function hex(c) { return '#' + ('000000' + (c >>> 0).toString(16)).slice(-6); }
-  function accent() { var m = SS.mood && SS.mood(); return hex(m ? m.color : 0x9b8cff); }
+  function accent() { var m = SS.mood && SS.mood(); return hex(m ? m.color : 0xa99ce0); }
 
   // 心情 → Q 版原型（软引导：心情只决定「容易长成哪种萌」，不规定你捏出的形状）。
   // 约定：app.js 的每个 MOODS 心情都应在此有一条；缺失则优雅回落「内耗」。
@@ -49,7 +49,7 @@
       '<g class="ev-eyes">' +
         '<g class="ev-eye-open">' +
           '<circle cx="38" cy="49" r="7.2" fill="#fff"/><circle cx="62" cy="49" r="7.2" fill="#fff"/>' +
-          '<circle cx="39" cy="50.5" r="3.9" fill="#1c1730"/><circle cx="63" cy="50.5" r="3.9" fill="#1c1730"/>' +
+          '<circle cx="39" cy="50.5" r="3.9" fill="#403a33"/><circle cx="63" cy="50.5" r="3.9" fill="#403a33"/>' +
           '<circle cx="37.4" cy="48.6" r="1.5" fill="#fff"/><circle cx="61.4" cy="48.6" r="1.5" fill="#fff"/>' +
         '</g>' +
         '<path class="ev-eye-happy" d="M31,50 Q38,43 45,50 M55,50 Q62,43 69,50"/>' +

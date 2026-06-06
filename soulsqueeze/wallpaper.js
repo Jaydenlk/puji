@@ -20,8 +20,8 @@
 
   var state = {
     photo: null,                        // 卡通化后的图片，作为生物“皮肤”
-    theme: { r: 155, g: 140, b: 255 },  // 照片主色
-    themeHi: { r: 185, g: 172, b: 255 },// 提亮版（描边/粒子）
+    theme: { r: 227, g: 147, b: 107 },  // 照片主色（默认=暖陶土，选图前的占位底色，不再冷紫）
+    themeHi: { r: 246, g: 200, b: 170 },// 提亮版（描边/粒子）
     particles: [],
     raf: 0, t0: 0, lastT: 0,
     pointer: { x: 0.5, y: 0.5 },
@@ -36,7 +36,7 @@
   function shade(c, f) { return 'rgb(' + clamp(c.r * (1 + f)) + ',' + clamp(c.g * (1 + f)) + ',' + clamp(c.b * (1 + f)) + ')'; }
   function boost(c) {
     var mx = Math.max(c.r, c.g, c.b);
-    if (mx === 0) return { r: 155, g: 140, b: 255 };   // 纯黑/全透明照片 → 回落默认主题，避免死黑壁纸
+    if (mx === 0) return { r: 227, g: 147, b: 107 };   // 纯黑/全透明照片 → 回落暖陶土默认主题，避免死黑壁纸
     var f = Math.min(1.28, 205 / mx);
     return { r: clamp(c.r * f), g: clamp(c.g * f), b: clamp(c.b * f) };
   }
@@ -216,7 +216,7 @@
     var blink = (Math.sin(t * 0.6) > 0.97) ? 0.12 : 1;
     var ex = rx * 0.34, ey = ry * 0.10, er = rx * 0.085;
     eye(-ex, ey, er, blink); eye(ex, ey, er, blink);
-    ctx.beginPath(); ctx.lineWidth = rx * 0.05; ctx.strokeStyle = '#1b1726'; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.lineWidth = rx * 0.05; ctx.strokeStyle = '#5b4a4a'; ctx.lineCap = 'round';
     ctx.moveTo(-rx * 0.12, ey + ry * 0.22); ctx.quadraticCurveTo(0, ey + ry * 0.34, rx * 0.12, ey + ry * 0.22); ctx.stroke();
     ctx.fillStyle = 'rgba(255,120,150,0.35)';
     ctx.beginPath(); ctx.arc(-ex - rx * 0.04, ey + ry * 0.14, rx * 0.08, 0, TAU); ctx.fill();
@@ -224,7 +224,7 @@
   }
   function eye(x, y, r, blink) {
     ctx.save(); ctx.translate(x, y); ctx.scale(1, blink);
-    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fillStyle = '#1b1726'; ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fillStyle = '#403a33'; ctx.fill();
     ctx.beginPath(); ctx.arc(r * 0.3, -r * 0.3, r * 0.32, 0, TAU); ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fill();
     ctx.restore();
   }

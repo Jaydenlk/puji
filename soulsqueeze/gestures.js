@@ -1,7 +1,7 @@
 /* SoulSqueeze · 手势识别控制 模块（双手 + 手势词汇）
  * 摄像头 + MediaPipe Hands（maxNumHands:2）→ 每只手食指尖/拇指尖 One-Euro 去抖。
  * 手势词汇（逐手判定）：👌捏=塑形（经多触点 seam SS.begin/kneadAt/end，双手可同时捏）；
- *   🖐张掌(持握~300ms)=切 戳/拉 模式(SS.toggleMode)；✊握拳=冻结形变 300ms(SS.freeze)。
+ *   🖐张掌(持握~380ms)=打开 🧰 工具面板(SS.toggleToolPanel)，面板开时「捏=点选光标下的工具」；✊握拳=冻结形变 300ms(SS.freeze)。
  * 无摄像头优雅降级；GEST.feed(mockResults) 可注入关键点做无相机测试。
  */
 (function () {
@@ -38,8 +38,8 @@
   function newHand() {
     return {
       F: { ix: new OneEuro(1.4, 0.012), iy: new OneEuro(1.4, 0.012), tx: new OneEuro(1.4, 0.012), ty: new OneEuro(1.4, 0.012) },
-      pinching: false, cursor: makeCursor(), lastXN: 0, lastYN: 0, lastT: 0,
-      palmStart: 0, palmFired: false, releaseGuardUntil: 0   // 🖐 张掌持握 ~300ms 才切模式；刚松捏后 450ms 宽限不判姿势
+      pinching: false, panelPick: false, cursor: makeCursor(), lastXN: 0, lastYN: 0, lastT: 0,
+      palmStart: 0, palmFired: false, releaseGuardUntil: 0   // 🖐 张掌持握 ~380ms 打开工具面板；刚松捏后 450ms 宽限不判姿势
     };
   }
   function getHand(key) { return HANDS[key] || (HANDS[key] = newHand()); }
@@ -58,8 +58,9 @@
       if (HANDS[key] && HANDS[key].pinching) pinch++;
     }
     for (var k in HANDS) if (HANDS.hasOwnProperty(k) && !seen[k]) releaseHand(k);   // 这帧没出现的手 → 收手
-    setStatus(pinch ? (pinch >= 2 ? '双手一起捏 🤏🤏' : '捏住了 🤏')
-                    : '就绪 · 捏=塑形 ｜ 🖐=切模式 ｜ ✊=冻结');
+    if (window.SS && SS.toolPanelOpen && SS.toolPanelOpen()) setStatus('🧰 工具面板已开 · 捏住光标下的工具即可选中');
+    else setStatus(pinch ? (pinch >= 2 ? '双手一起捏 🤏🤏' : '捏住了 🤏')
+                    : '就绪 · 捏=塑形 ｜ 🖐=工具面板 ｜ ✊=冻结');
   }
 
   function processHand(key, hand) {
@@ -76,11 +77,32 @@
     var d = Math.hypot(ipx - tpx, ipy - tpy);          // 拇指尖↔食指尖 像素距离
     var xN = (ipx + tpx) / 2 / vw * 2 - 1, yN = -((ipy + tpy) / 2 / vh * 2 - 1);        // 捏合中点 → #stage NDC
     var spd = handSpeed(h, xN, yN, t);
+    if (window.SS && SS.toolPanelOpen && SS.toolPanelOpen()) {   // 🧰 面板已开：捏=「看着选」工具，不捏球、不判其它姿势
+      // 刻意不调 SS.begin/end（不增减 activeCount）——这是「点选工具」不是「捏球」
+      if (!h.pinching && d < PINCH_ON) { h.pinching = true; h.panelPick = true; pickToolAt(xN, yN); }
+      else if (h.pinching && d > PINCH_OFF) { h.pinching = false; h.panelPick = false; h.releaseGuardUntil = performance.now() + 450; }
+      updateCursor(h.cursor, xN, yN, h.pinching);
+      return;
+    }
+    if (h.panelPick) {                                 // 刚在面板点选过的手：张开前不驱动捏球（防选完手没张就捏到球）
+      if (d > PINCH_OFF) { h.panelPick = false; h.pinching = false; h.releaseGuardUntil = performance.now() + 450; }  // 张开后给宽限，避免自然张手立刻又开面板/握拳
+      updateCursor(h.cursor, xN, yN, false); handlePose(h, hand, t); return;
+    }
     if (!h.pinching && d < PINCH_ON) startPinch(h, xN, yN);
     else if (h.pinching && d > PINCH_OFF) endPinch(h, spd);
     else if (h.pinching) movePinch(h, xN, yN, spd);
     updateCursor(h.cursor, xN, yN, h.pinching);
-    handlePose(h, hand, t);                            // 非捏合时识别 🖐张掌切模式 / ✊握拳冻结
+    handlePose(h, hand, t);                            // 非捏合时识别 🖐张掌开面板 / ✊握拳冻结
+  }
+
+  // 🧰 工具面板打开时：把捏合中点映射成屏幕坐标，点选光标下的工具 chip（没命中工具则关面板）
+  function pickToolAt(xN, yN) {
+    if (!stage) return;
+    var rect = stage.getBoundingClientRect();
+    var cx = rect.left + (xN + 1) / 2 * stage.clientWidth, cy = rect.top + (1 - yN) / 2 * stage.clientHeight;
+    var elx = document.elementFromPoint(cx, cy), chip = (elx && elx.closest) ? elx.closest('.tool-chip') : null;
+    if (chip) chip.click();                              // 命中工具 → 触发其 onclick（setTool + 收起面板 + HUD 反馈）
+    else if (window.SS && SS.closeToolPanel) SS.closeToolPanel();
   }
 
   // ---------- 手势词汇：🖐 张掌→切模式（持握 300ms 防误触）｜ ✊ 握拳→冻结形变 ----------
@@ -95,9 +117,9 @@
     if (h.pinching) { h.palmStart = 0; return; }        // 捏合优先，捏住时不判姿势
     if (t < h.releaseGuardUntil) { h.palmStart = 0; return; } // 刚松开捏合的自然张手有宽限，不当切模式/握拳冻结
     var pose = classifyPose(lm);
-    if (pose === 'palm') {
+    if (pose === 'palm') {                              // 🖐 张掌持握 ~380ms → 打开工具面板（看着选，取代盲切循环）
       if (!h.palmStart) { h.palmStart = t; h.palmFired = false; }
-      else if (!h.palmFired && t - h.palmStart > 300 && window.SS && SS.toggleMode) { h.palmFired = true; SS.toggleMode(); }
+      else if (!h.palmFired && t - h.palmStart > 380 && window.SS && SS.toggleToolPanel) { h.palmFired = true; SS.toggleToolPanel(); }
     } else {
       h.palmStart = 0;
       if (pose === 'fist' && window.SS && SS.freeze) SS.freeze(300);
@@ -116,7 +138,7 @@
   function movePinch(h, xN, yN, spd) { if (ready()) SS.kneadAt(xN, yN, spd); }
   function endPinch(h, spd) { if (!h.pinching) return; h.pinching = false; h.palmStart = 0; h.releaseGuardUntil = performance.now() + 450; if (ready()) SS.end(spd || 0); }
 
-  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); h.palmStart = 0; h.palmFired = false; hideCursor(h.cursor); }
+  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); h.palmStart = 0; h.palmFired = false; h.panelPick = false; hideCursor(h.cursor); }
   function releaseAll() { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) releaseHand(k); }
 
   // ---------- 虚拟光标（每只手一个，贴 #stage 屏幕坐标）----------
@@ -187,7 +209,7 @@
   toggleBtn.onclick = toggle;
 
   // 「再捏一个」时若有手仍在物理捏合：清掉捏合态（app 已把 activeCount 归零），下一帧干净地重新 begin，保持配平
-  if (window.SS && SS.onReset) SS.onReset(function () { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) HANDS[k].pinching = false; });
+  if (window.SS && SS.onReset) SS.onReset(function () { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) { HANDS[k].pinching = false; HANDS[k].panelPick = false; HANDS[k].releaseGuardUntil = 0; } });
 
   // 调试/演示与 e2e（无摄像头也能测手势逻辑）：GEST.feed(mockResults)
   window.GEST = { start: start, stop: stop, toggle: toggle, feed: onResults, state: state, hands: HANDS };
