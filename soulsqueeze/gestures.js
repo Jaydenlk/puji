@@ -155,16 +155,19 @@
 
   // ---------- 手势词汇：🖐 张掌→打开工具面板（持握 ~380ms）｜ ✌️ 剪刀手→旋转模型 ----------
   function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
-  // 伸直判据：「指尖离自己掌指关节(MCP)的距离 > 中节(PIP)离 MCP 的距离 ×1.3」。纯用手指自身三点的局部关系，
-  // 几乎不受整只手相对镜头的朝向影响 —— 修「握拳只有食指朝镜头才认得出、别的朝向误判」（旧版用「离手腕距离」会随手朝向漂移）。
-  function extended(lm, tip, pip, mcp) { return dist(lm[tip], lm[mcp]) > dist(lm[pip], lm[mcp]) * 1.3; }
+  // 张掌(🖐) vs 剪刀手(✌️) 的可靠区分：两者都食指+中指伸出，唯一区别是无名指。看「无名指相对食指的伸出比」——
+  // 张掌无名指也伸出(比值≈0.9+)、剪刀手无名指收着(比值≈0.5~0.6)。用比值 → 对手的朝向/远近都稳；中间地带不触发，
+  // 宁可「不识别」也不把 ✌️ 误判成张掌去开面板（解决「剪刀手被部分识别为手掌张开」）。
   function classifyPose(lm) {
-    var req = [0, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20];   // 需要的关键点（含各指 MCP）
+    var req = [0, 8, 9, 12, 16];                          // 手腕 + 中指MCP(掌尺基准) + 食/中/无名指尖
     for (var i = 0; i < req.length; i++) if (!lm[req[i]]) return 'other';
-    var iE = extended(lm, 8, 6, 5), mE = extended(lm, 12, 10, 9), rE = extended(lm, 16, 14, 13), pE = extended(lm, 20, 18, 17);
-    if (iE && mE && rE && pE) return 'palm';         // 🖐 四指全伸 = 开工具面板
-    if (iE && mE && !pE) return 'scissors';          // ✌️ 食指+中指伸、小指收（无名指随意）= 旋转模型
-    return 'other';                                  // 其余（含握拳）都不触发，避免和捏混
+    var ps = dist(lm[0], lm[9]); if (ps < 1e-4) return 'other';   // 手掌尺度（朝向无关）
+    var iR = dist(lm[8], lm[0]), mR = dist(lm[12], lm[0]), rR = dist(lm[16], lm[0]);
+    if (iR < ps * 1.4 || mR < ps * 1.4) return 'other';  // 食指或中指没明显伸出 → 非张掌/剪刀（含握拳，不触发）
+    var ringRatio = rR / iR;                             // 无名指 vs 食指 伸出比
+    if (ringRatio > 0.82) return 'palm';                 // 🖐 无名指也伸出 = 四指张开 → 开面板
+    if (ringRatio < 0.72) return 'scissors';             // ✌️ 无名指明显收 → 旋转模型
+    return 'other';                                      // 0.72~0.82 不确定 → 不触发（避免把 ✌️ 误判成张掌）
   }
   function handlePose(h, lm, t) {
     if (h.pinching) { h.palmStart = 0; return; }        // 捏合优先，捏住时不判姿势
