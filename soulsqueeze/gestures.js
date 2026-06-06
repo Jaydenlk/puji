@@ -1,7 +1,7 @@
 /* SoulSqueeze · 手势识别控制 模块（双手 + 手势词汇）
  * 摄像头 + MediaPipe Hands（maxNumHands:2）→ 每只手食指尖/拇指尖 One-Euro 去抖。
  * 手势词汇（逐手判定）：👌捏=塑形（经多触点 seam SS.begin/kneadAt/end，双手可同时捏）；
- *   🖐张掌(持握~380ms)=打开 🧰 工具面板(SS.toggleToolPanel)，面板开时「光标悬停高亮 + 捏=选中工具」；✊握拳(全指卷+拇指离开食指，与捏区分)=抓住旋转模型(SS.rotate)。
+ *   🖐张掌(持握~380ms)=打开 🧰 工具面板(SS.toggleToolPanel)，面板开时「光标悬停高亮 + 捏=选中工具」；✊握拳(全指卷起、持握~120ms 即转；捏 d<阈值优先拦截，故与捏不冲突)=抓住旋转模型(SS.rotate)。
  *   指针带鼠标式加速度：手移得快、光标走得远（够角落/工具），慢移精修。无摄像头优雅降级；GEST.feed(mockResults) 可注入关键点做无相机测试。
  */
 (function () {
@@ -36,6 +36,7 @@
   var GAIN_SPD_THRESH = 3;                         // 低于此速度不加速（≈慢移精修区）
   var GAIN_SLOPE = 0.06;                           // 加速斜率：速度每超出阈值 1 单位增益 +0.06
   var GAIN_CAP = 2.4;                              // 增益上限：最大倍率 = 1 + 2.4 = 3.4×（够角落）
+  var FIST_HOLD = 120;                             // ✊ 握拳持握达此 ms 才开始旋转（排除捏合途中的卷指过渡误触）
   var state = { on: false, hands: null, raf: 0, busy: false, lastLog: 0 };
   var HANDS = {};                                  // 每只手独立：滤波器 / 捏合态 / 光标 / 上一帧位置（键=手别 Left/Right）
 
@@ -44,7 +45,7 @@
       F: { ix: new OneEuro(1.4, 0.012), iy: new OneEuro(1.4, 0.012), tx: new OneEuro(1.4, 0.012), ty: new OneEuro(1.4, 0.012) },
       pinching: false, panelPick: false, hovered: null, cursor: makeCursor(), lastXN: 0, lastYN: 0, lastT: 0,
       cInit: false, cx: 0, cy: 0, lastRawX: 0, lastRawY: 0,   // 🖱️ 加速光标：虚拟位置 + 上一帧原始手位
-      rotInit: false, rotLastX: 0, rotLastY: 0,               // ✊ 旋转：上一帧原始手位
+      rotInit: false, rotLastX: 0, rotLastY: 0, fistStart: 0, // ✊ 旋转：上一帧原始手位 + 握拳持握起点
       palmStart: 0, palmFired: false, releaseGuardUntil: 0   // 🖐 张掌持握 ~380ms 打开工具面板；刚松捏后 450ms 宽限不判姿势
     };
   }
@@ -98,9 +99,8 @@
     if (window.SS && SS.toolPanelOpen && SS.toolPanelOpen()) {   // 🧰 面板已开：光标悬停高亮工具，捏=选中（不捏球/不判其它姿势）
       hoverTool(h, xN, yN);
       // 捏=选中（优先，刻意不调 SS.begin/end 不增减 activeCount）；「明确握拳(拇指离开食指)」才关面板，避免闭手捏被当握拳误关
-      if (!h.pinching && d < PINCH_ON) { h.pinching = true; h.panelPick = true; pickToolAt(xN, yN); }
+      if (!h.pinching && d < PINCH_ON) { h.pinching = true; h.panelPick = true; pickToolAt(xN, yN); }  // 捏=选中；捏到空白处 pickToolAt 会自动关面板
       else if (h.pinching && d > PINCH_OFF) { h.pinching = false; h.panelPick = false; h.releaseGuardUntil = performance.now() + RELEASE_GUARD; }
-      else if (!h.pinching && pose === 'fist' && d > PINCH_OFF) { if (window.SS.closeToolPanel) SS.closeToolPanel(); }  // 握拳=取消/关面板
       updateCursor(h.cursor, xN, yN, h.pinching);
       return;
     }
@@ -117,15 +117,21 @@
       h.rotInit = false; startPinch(h, xN, yN);
       updateCursor(h.cursor, xN, yN, true); return;
     }
-    // 到此 d ≥ PINCH_ON（没在捏）：只有「拇指明确离开食指(d>PINCH_OFF) + 全指卷起」才算 ✊ 握拳→旋转，与捏彻底区分
-    if (pose === 'fist' && d > PINCH_OFF) {             // ✊ 握拳「抓住转」= 旋转模型（拇指要离开食指，避免和捏混）
-      if (h.rotInit && window.SS && SS.rotate) SS.rotate(rawX - h.rotLastX, rawY - h.rotLastY);  // 用原始手位移转
-      h.rotInit = true; h.rotLastX = rawX; h.rotLastY = rawY; h.palmStart = 0;
-      updateCursor(h.cursor, xN, yN, false, true); return;
+    // 到此 d ≥ PINCH_ON（没在捏）：全指卷起 = ✊ 握拳。捏(d<PINCH_ON)已在上面拦截，故拳不必再要求拇指离很远（那样太苛刻识别不出）；
+    // 改用「持握 ~120ms 才开始转」排除「捏合途中手指顺带卷一下」的快速过渡（一次捏会在 120ms 内就 d<PINCH_ON 完成，不会误转）。
+    if (pose === 'fist') {                              // ✊ 握拳「抓住转」= 旋转模型
+      if (!h.fistStart) h.fistStart = t;
+      var rotating = (t - h.fistStart) > FIST_HOLD;    // 持握够久才真转，和捏合过渡区分
+      if (rotating) {
+        if (h.rotInit && window.SS && SS.rotate) SS.rotate(rawX - h.rotLastX, rawY - h.rotLastY);  // 用原始手位移转
+        h.rotInit = true; h.rotLastX = rawX; h.rotLastY = rawY;
+      }
+      h.palmStart = 0;
+      updateCursor(h.cursor, xN, yN, false, rotating); return;
     }
-    h.rotInit = false;
+    h.fistStart = 0; h.rotInit = false;
     updateCursor(h.cursor, xN, yN, false);
-    handlePose(h, hand, t);                            // 🖐 张掌开面板（d 在 [ON,OFF) 的过渡带不旋不捏，自然消解歧义）
+    handlePose(h, hand, t);                            // 🖐 张掌开面板
   }
 
   // 屏幕坐标命中工具 chip（光标 pointer-events:none，elementFromPoint 会穿透到 chip）
@@ -177,7 +183,7 @@
   function movePinch(h, xN, yN, spd) { if (ready()) SS.kneadAt(xN, yN, spd); }
   function endPinch(h, spd) { if (!h.pinching) return; h.pinching = false; h.palmStart = 0; h.releaseGuardUntil = performance.now() + RELEASE_GUARD; if (ready()) SS.end(spd || 0); }
 
-  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); h.palmStart = 0; h.palmFired = false; h.panelPick = false; h.cInit = false; h.rotInit = false; if (h.hovered) { h.hovered.classList.remove('gesture-hover'); h.hovered = null; } hideCursor(h.cursor); }
+  function releaseHand(key) { var h = HANDS[key]; if (!h) return; endPinch(h, 0); resetHandFilters(h); h.palmStart = 0; h.palmFired = false; h.panelPick = false; h.cInit = false; h.rotInit = false; h.fistStart = 0; if (h.hovered) { h.hovered.classList.remove('gesture-hover'); h.hovered = null; } hideCursor(h.cursor); }
   function releaseAll() { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) releaseHand(k); clearHover(); }
 
   // ---------- 虚拟光标（每只手一个，贴 #stage 屏幕坐标）----------
@@ -248,7 +254,7 @@
   toggleBtn.onclick = toggle;
 
   // 「再捏一个」时若有手仍在物理捏合：清掉捏合态（app 已把 activeCount 归零），下一帧干净地重新 begin，保持配平
-  if (window.SS && SS.onReset) SS.onReset(function () { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) { HANDS[k].pinching = false; HANDS[k].panelPick = false; HANDS[k].releaseGuardUntil = 0; HANDS[k].cInit = false; HANDS[k].rotInit = false; } });
+  if (window.SS && SS.onReset) SS.onReset(function () { for (var k in HANDS) if (HANDS.hasOwnProperty(k)) { HANDS[k].pinching = false; HANDS[k].panelPick = false; HANDS[k].releaseGuardUntil = 0; HANDS[k].cInit = false; HANDS[k].rotInit = false; HANDS[k].fistStart = 0; } });
 
   // 调试/演示与 e2e（无摄像头也能测手势逻辑）：GEST.feed(mockResults)
   window.GEST = { start: start, stop: stop, toggle: toggle, feed: onResults, state: state, hands: HANDS };
