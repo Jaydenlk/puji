@@ -417,7 +417,9 @@
   window.SS = {
     state: state,
     mess: function (n) { n = n || 16; for (var k = 0; k < n; k++) { Input.xN = Math.random() * 1.2 - 0.6; Input.yN = Math.random() * 1.2 - 0.6; state.strokes++; deformAtPointer(1.0); } },
-    generate: showCard, share: shareCard, stl: exportSTL, reset: reset, features: computeFeatures
+    generate: showCard, share: shareCard, stl: exportSTL, reset: reset, features: computeFeatures,
+    // 输入 seam：外部 provider（手势/摄像头）驱动同一套形变 —— set 写归一化坐标，press/move/release 走捏的生命周期
+    input: Input, press: onPressStart, move: onPressMove, release: onPressEnd
   };
 
   // 启动
