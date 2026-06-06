@@ -145,11 +145,23 @@
 
   // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
   var MINR = 0.45, MAXR = 1.55, normalsDirty = false, _smIdx = [], _smD = [];  // _sm*: 磨圆复用缓冲，避免每帧分配数组
+  // 顶点邻接（来自三角索引）→ 🫧 磨圆用真·Laplacian（拉向邻居质心，才能把尖锐处真正磨圆）
+  var ADJ = (function () {
+    var idx = geo.index, n = geo.attributes.position.count, a = [];
+    for (var i = 0; i < n; i++) a.push([]);
+    function link(p, q) { if (a[p].indexOf(q) < 0) a[p].push(q); }
+    for (var t = 0; t < idx.count; t += 3) {
+      var x = idx.getX(t), y = idx.getX(t + 1), z = idx.getX(t + 2);
+      link(x, y); link(y, x); link(y, z); link(z, y); link(x, z); link(z, x);
+    }
+    return a;
+  })();
   // 在指定 NDC 点形变（显式坐标/速度/模式）→ 鼠标与每只手共用，双手可同时各捏一个点
   var paintCol = new THREE.Color(0xff2e88).convertSRGBToLinear();  // 🎨 当前画笔色（线性存储，见 fillMood 注释）
   // 在指定 NDC 点作用（坐标/速度/工具）→ 鼠标与每只手共用。dent/pull/carve 改几何；smooth 磨圆；paint 只改顶点色。
   function deformAt(xN, yN, strength, speed, mode) {
     if (now() < state.frozenUntil) return;              // ✊ 握拳冷却：临时冻结判定，防误伤
+    ball.updateMatrixWorld();                            // 取最新世界矩阵：raycast 与 worldToLocal 用同一矩阵、与所见一致（不依赖帧时序）
     ndc.set(xN, yN);
     raycaster.setFromCamera(ndc, camera);
     var hits = raycaster.intersectObject(ball, false);
@@ -159,23 +171,26 @@
     if (mode === 'paint') { paintAt(hit); emit('deform', { xN: xN, yN: yN, speed: speed, mode: mode, strength: strength }); return; }
     var pos = geo.attributes.position;
     var smooth = (mode === 'smooth'), carve = (mode === 'carve');
-    var infl = (smooth ? 0.16 : carve ? 0.2 : 0.5) * state.R, inflSq = infl * infl;
+    var infl = (smooth ? 0.2 : carve ? 0.2 : 0.5) * state.R, inflSq = infl * infl;
     if (smooth) {
-      // 🫧 磨圆/抛光：小半径内把顶点半径拉向局部均值 → 削平尖锐处（细小处磨光滑，不破坏圆润底座）
-      _smIdx.length = 0; _smD.length = 0; var sum = 0;     // 复用缓冲，避免每帧 new 数组（GC）
+      // 🫧 磨圆/抛光：把命中半径内顶点拉向「邻居质心」(Laplacian) → 真正削平尖锐边/棱，越磨越圆润
+      _smIdx.length = 0; _smD.length = 0;
       for (var i = 0; i < pos.count; i++) {
         tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
         var d2 = tmp.distanceToSquared(hit); if (d2 >= inflSq) continue;
-        sum += (tmp.length() || 1e-6); _smIdx.push(i); _smD.push(d2);
+        _smIdx.push(i); _smD.push(d2);
       }
-      if (_smIdx.length) {
-        var mean = sum / _smIdx.length, amt = 0.6 * strength;
-        for (var k = 0; k < _smIdx.length; k++) {
-          var j = _smIdx[k]; tmp.set(pos.getX(j), pos.getY(j), pos.getZ(j));
-          var len = tmp.length() || 1e-6, fo = 0.5 * (Math.cos(Math.PI * Math.sqrt(_smD[k]) / infl) + 1);
-          var nl = Math.max(MINR, Math.min(MAXR, len + (mean - len) * fo * amt));
-          tmp.multiplyScalar(nl / len); pos.setXYZ(j, tmp.x, tmp.y, tmp.z);
-        }
+      var amt = Math.min(0.8, 0.55 * strength);
+      for (var k = 0; k < _smIdx.length; k++) {            // 单轮 Laplacian：拉向邻居质心，磨圆且可控（避免一笔削平）
+        var j = _smIdx[k], nb = ADJ[j], nn = nb.length; if (!nn) continue;
+        var cx = 0, cy = 0, cz = 0;
+        for (var m = 0; m < nn; m++) { cx += pos.getX(nb[m]); cy += pos.getY(nb[m]); cz += pos.getZ(nb[m]); }
+        cx /= nn; cy /= nn; cz /= nn;                      // 邻居质心
+        var fo = 0.5 * (Math.cos(Math.PI * Math.sqrt(_smD[k]) / infl) + 1) * amt;
+        var nx = pos.getX(j) + (cx - pos.getX(j)) * fo, ny = pos.getY(j) + (cy - pos.getY(j)) * fo, nz = pos.getZ(j) + (cz - pos.getZ(j)) * fo;
+        tmp.set(nx, ny, nz); var L = tmp.length() || 1e-6, cl = Math.max(MINR, Math.min(MAXR, L)); // 夹半径防穿心/外溢，STL 安全
+        if (cl !== L) tmp.multiplyScalar(cl / L);
+        pos.setXYZ(j, tmp.x, tmp.y, tmp.z);
       }
     } else {
       // 📥戳 / 📤拉 / 🔪刻刀：沿径向收缩/突出；刻刀半径更小、位移更大、可切更深
@@ -274,14 +289,13 @@
     } catch (e) {}
   }
 
-  // ============ 渲染循环：idle 自转 + 呼吸 + 松手 Duang ============
+  // ============ 渲染循环：呼吸 + 松手 Duang（不自转：保持正面朝向才能戳哪儿落哪儿、捏出对称造型）============
   var clock = new THREE.Clock();
   function animate() {
     requestAnimationFrame(animate);
     var dt = clock.getDelta();
     if (normalsDirty) { geo.computeVertexNormals(); normalsDirty = false; }   // 形变后的法线重算，节流到每帧一次
-    var idle = (now() - state.lastInteract > 1500) && !state.pressing;
-    if (idle && !reduceMotion) ball.rotation.y += dt * 0.25;
+    // 去掉 idle 自转：坐标映射(worldToLocal)本就正确，但自转让「正面」漂移 → 连续戳落在不同经度，无法对称。球固定正面。
     var breathe = reduceMotion ? 1 : 1 + Math.sin(now() * 0.0015) * 0.012;
     var sy = 1;
     if (state.jiggleT < 2) {
@@ -600,7 +614,9 @@
     // 走完整生命周期（press→deform→release），让捏法统计 / evolve 都被正常喂到
     mess: function (n) { n = n || 16; for (var k = 0; k < n; k++) { Input.set(Math.random() * 1.2 - 0.6, Math.random() * 1.2 - 0.6); onPressStart(); onPressEnd(); } },
     generate: showCard, share: shareCard, stl: exportSTL, reset: reset, features: computeFeatures, kneadStyle: kneadStyle,
-    mood: function () { return MOODS[state.mood]; }, ding: ding,
+    mood: function () { return MOODS[state.mood]; }, ding: ding, toast: toast,
+    // 给社区模块：最近一次生成的「设定集」（名字+评语+心情+球体快照），没生成则 null
+    lastCard: function () { return lastPersona ? { name: lastPersona.name, comment: lastPersona.comment, mood: state.mood, color: '#' + ('000000' + MOODS[state.mood].color.toString(16)).slice(-6), image: state.lastImage } : null; },
     // 输入 seam：外部 provider（手势/摄像头）驱动同一套形变 —— set 写归一化坐标，press/move/release 走捏的生命周期
     input: Input, press: onPressStart, move: onPressMove, release: onPressEnd,
     // 多触点 seam（双手）：begin/end 管一只手的按下/松开，kneadAt 每帧驱动该手的捏点（独立于单指针 press/move/release）
@@ -608,7 +624,10 @@
     // 手势词汇响应：🖐张掌切模式 / ✊握拳冻结 / 选工具（戳/拉/刻刀）
     toggleMode: toggleMode, freeze: freeze, setTool: setTool, setPaint: setPaint,
     // 调试/E2E：查涂鸦顶点数 / 某顶点颜色 / 顶点总数
-    _dbg: { painted: function () { var n = 0; for (var i = 0; i < painted.length; i++) n += painted[i]; return n; }, colorAt: function (i) { var c = geo.attributes.color; return [+c.getX(i).toFixed(2), +c.getY(i).toFixed(2), +c.getZ(i).toFixed(2)]; }, nverts: function () { return geo.attributes.position.count; } },
+    _dbg: { painted: function () { var n = 0; for (var i = 0; i < painted.length; i++) n += painted[i]; return n; }, colorAt: function (i) { var c = geo.attributes.color; return [+c.getX(i).toFixed(2), +c.getY(i).toFixed(2), +c.getZ(i).toFixed(2)]; }, nverts: function () { return geo.attributes.position.count; },
+      ballRotY: function () { return ball.rotation.y; }, setRotY: function (r) { ball.rotation.y = r; ball.updateMatrixWorld(true); },
+      // 形变最大的顶点的局部坐标（验证「戳哪儿落哪儿」是否随旋转正确映射）
+      maxMovedLocal: function () { var p = geo.attributes.position, bi = -1, bd = -1; for (var i = 0; i < p.count; i++) { var dx = p.getX(i) - basePos[i * 3], dy = p.getY(i) - basePos[i * 3 + 1], dz = p.getZ(i) - basePos[i * 3 + 2], d = dx * dx + dy * dy + dz * dz; if (d > bd) { bd = d; bi = i; } } return { i: bi, local: [+p.getX(bi).toFixed(3), +p.getY(bi).toFixed(3), +p.getZ(bi).toFixed(3)] }; } },
     // 事件 seam：evolve.js 订阅形变/按压/松手/重置，驱动蜕变与反馈，互不侵入
     on: on, onDeform: function (fn) { on('deform', fn); }, onPress: function (fn) { on('press', fn); },
     onRelease: function (fn) { on('release', fn); }, onReset: function (fn) { on('reset', fn); }
