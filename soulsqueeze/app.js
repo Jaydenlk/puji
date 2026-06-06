@@ -22,13 +22,22 @@
   var state = {
     mood: '内耗', mode: 'dent', muted: false,
     pressing: false, strokes: 0, lastInteract: 0,
-    jiggleT: 999, jiggleAmp: 0, R: 1, lastImage: null
+    jiggleT: 999, jiggleAmp: 0, R: 1, lastImage: null,
+    // 捏法动态：喂给「懂我」逆向人格 + evolve 实时解读（读你「怎么捏」，不只看「捏成啥」）
+    spSum: 0, spCount: 0, spMax: 0, dents: 0, pulls: 0,
+    pressCount: 0, lastPressT: 0, gapSum: 0, gapCount: 0,
+    ballScreen: { cx: 0, cy: 0, r: 1 }                   // 球的屏幕中心+半径，evolve 萌点覆盖层用来贴球
   };
   var lastPersona = null;
   var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   function now() { return performance.now(); }
   function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+
+  // ============ 事件 seam（evolve.js 等外部模块订阅，绝不侵入内部）============
+  var listeners = { deform: [], press: [], release: [], reset: [] };
+  function on(ev, fn) { if (listeners[ev] && typeof fn === 'function') listeners[ev].push(fn); }
+  function emit(ev, payload) { var a = listeners[ev]; if (!a) return; for (var i = 0; i < a.length; i++) { try { a[i](payload); } catch (e) {} } }
 
   // ============ THREE 基础 ============
   var stage = document.getElementById('stage');
@@ -92,7 +101,11 @@
 
   function onPressStart() {
     state.pressing = true; state.strokes++; state.lastInteract = now();
+    var t = now();
+    if (state.lastPressT) { state.gapSum += t - state.lastPressT; state.gapCount++; }  // 节奏/犹豫
+    state.lastPressT = t; state.pressCount++;
     ensureAudio();
+    emit('press', {});
     deformAtPointer(0.9);
   }
   function onPressMove() {
@@ -109,6 +122,7 @@
     state.jiggleAmp = Math.min(0.12 + Input.speed * 0.01, 0.32);
     setFace('wobble');
     setTimeout(function () { setFace('neutral'); }, 480);
+    emit('release', { speed: Input.speed });
   }
 
   // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
@@ -136,7 +150,12 @@
     pos.needsUpdate = true;
     geo.computeBoundingSphere();                        // 包围球随时新鲜（raycast 依赖）；法线重算节流到每帧
     normalsDirty = true;
+    // 捏法统计（仅真正命中形变时累积）→ kneadStyle() 逆向「你怎么捏」
+    var sp = Input.speed;
+    state.spSum += sp; state.spCount++; if (sp > state.spMax) state.spMax = sp;
+    if (state.mode === 'pull') state.pulls++; else state.dents++;
     playSquish();
+    emit('deform', { xN: Input.xN, yN: Input.yN, speed: sp, mode: state.mode, strength: strength });
   }
 
   // ============ 会变的脸 ============
@@ -181,6 +200,18 @@
       src.start();
     } catch (e) {}
   }
+  // 里程碑/成形提示音（共用同一个 AudioContext，evolve 经 SS.ding 调用，避免第二个上下文）
+  function ding(f0, f1, vol) {
+    ensureAudio(); if (!actx || state.muted) return;
+    try {
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + 0.16);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+      o.connect(g); g.connect(actx.destination); o.start(); o.stop(t + 0.42);
+    } catch (e) {}
+  }
 
   // ============ 渲染循环：idle 自转 + 呼吸 + 松手 Duang ============
   var clock = new THREE.Clock();
@@ -198,9 +229,24 @@
     }
     var sx = 1 / Math.sqrt(sy);
     ball.scale.set(breathe * sx, breathe * sy, breathe * sx);
-    faceEl.style.setProperty('--sx', sx.toFixed(3));
-    faceEl.style.setProperty('--sy', sy.toFixed(3));
+    // --sx/--sy 写在 stage 上：face 与 evolve 萌点覆盖层共用同一套形变缩放（一起呼吸、一起 Duang）
+    stage.style.setProperty('--sx', (breathe * sx).toFixed(3));
+    stage.style.setProperty('--sy', (breathe * sy).toFixed(3));
+    updateBallScreen();
     renderer.render(scene, camera);
+  }
+
+  // 球心 + 半径投影到屏幕像素（基准半径，呼吸/Duang 通过 --sx/--sy 叠加，避免重复计算）
+  var _pc = new THREE.Vector3(), _pe = new THREE.Vector3();
+  function updateBallScreen() {
+    var w = stage.clientWidth, h = stage.clientHeight;
+    if (!w || !h) return;                                // 容器 0 尺寸时跳过，避免 ballScreen 出 NaN
+    _pc.set(0, 0, 0).project(camera);
+    _pe.set(0, state.R, 0).project(camera);
+    var cy = (-_pc.y * 0.5 + 0.5) * h, ey = (-_pe.y * 0.5 + 0.5) * h;
+    state.ballScreen.cx = (_pc.x * 0.5 + 0.5) * w;
+    state.ballScreen.cy = cy;
+    state.ballScreen.r = Math.abs(cy - ey);
   }
 
   function resize() {
@@ -222,6 +268,20 @@
     }
     var com = Math.sqrt(sx * sx + sy * sy + sz * sz) / pos.count / state.R; // 质心偏移 ≈ 非对称度
     return { deform: +maxDev.toFixed(2), asym: +com.toFixed(3), strokes: state.strokes };
+  }
+
+  // ============ 捏法签名：「懂我」= 读你怎么捏（速度/力度/反复/拉扯），不只看捏成啥 ============
+  function kneadStyle() {
+    var avg = state.spCount ? state.spSum / state.spCount : 0;
+    var total = state.dents + state.pulls, pullRatio = total ? state.pulls / total : 0;
+    var label, vibe;
+    if (state.strokes === 0) { label = '还没捏'; vibe = '它还是一团等待被理解的情绪'; }
+    else if (avg > 13 && state.spMax > 20) { label = '暴躁'; vibe = '又快又狠，像在发泄'; }
+    else if (avg < 5) { label = '温柔'; vibe = '轻轻慢慢，舍不得用力'; }
+    else if (pullRatio > 0.5) { label = '干脆'; vibe = '大开大合往外拉，像想甩开什么'; }
+    else if (state.pressCount >= 6 && avg < 10) { label = '纠结'; vibe = '一下一下反复，犹豫了很多次'; }
+    else { label = '随性'; vibe = '想到哪捏到哪，挺自在'; }
+    return { avgSpeed: +avg.toFixed(1), maxSpeed: +state.spMax.toFixed(1), pullRatio: +pullRatio.toFixed(2), pressCount: state.pressCount, label: label, vibe: vibe };
   }
 
   // ============ ① AI 设定集（离线生成 + 真·视觉 AI 钩子）============
@@ -248,14 +308,24 @@
 
   function offlinePersona(f) {
     var m = MOODS[state.mood];
+    var ks = kneadStyle();
     var name = pick(m.adj) + pick(m.words);
     var ing = [
       Math.round(f.deform * 100) + '% 没说出口的「我没事」',
       f.strokes + ' 道反复纠结捏出的褶皱',
       f.asym > 0.12 ? '1 边没藏住的、歪掉的体面' : '勉强维持住的对称感',
-      '1 撮在「' + state.mood + '」里硬挤出来的可爱'
+      '1 段「' + ks.label + '」的捏法 —— ' + ks.vibe   // 懂我：把「你怎么捏」写进成分表
     ];
     var style = pick(STYLES);
+    // 捏法开场白：让每张卡都先说出「你刚刚是怎么捏的」，再接语气评语
+    var KO = {
+      '暴躁': '你捏得又快又狠，它全替你接住了。',
+      '温柔': '你下手很轻，它好像被好好对待了。',
+      '纠结': '你反反复复捏了好多次，犹豫都留在它身上了。',
+      '干脆': '你大开大合地拉扯，像想把什么甩开。',
+      '随性': '你想到哪捏到哪，它也跟着自在。',
+      '还没捏': ''
+    };
     var C = {
       '毒舌': '捏成这样还想要个好名字？行吧，就叫「' + name + '」。歪是歪了点，但起码是你亲手歪的，比那些完美得没灵魂的强多了。',
       '呆萌': '哇…它叫「' + name + '」！虽然坑坑洼洼，但它超努力地在当一个圆。它说今天也辛苦你啦，要乖乖被抱一下。',
@@ -263,7 +333,8 @@
       '中二': '觉醒吧——「' + name + '」，承载你今日全部情绪能量的不可逆形体。每一道凹陷，都是你与完美主义交战留下的勋章。',
       '慈祥长辈': '孩子，这个「' + name + '」捏得挺好。不圆怕什么，人也没谁是圆的。歪一点、缺一块，照样值得被好好喜欢。'
     };
-    return { name: name, ingredients: ing, comment: C[style], style: style };
+    var opener = KO[ks.label] || '';
+    return { name: name, ingredients: ing, comment: (opener ? opener + ' ' : '') + C[style], style: style, knead: ks };
   }
 
   // ============ 设定集卡片 UI ============
@@ -280,7 +351,7 @@
       p.ingredients.forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
       document.getElementById('cardComment').textContent = p.comment;
       document.getElementById('cardStyle').textContent = p.style ? ('语气 · ' + p.style) : '';
-      document.getElementById('cardFeat').textContent = '变形度 ' + p._features.deform + ' · 褶皱 ' + p._features.strokes + ' · 歪斜 ' + p._features.asym;
+      document.getElementById('cardFeat').textContent = '变形度 ' + p._features.deform + ' · 褶皱 ' + p._features.strokes + ' · 歪斜 ' + p._features.asym + (p.knead ? ' · 手法「' + p.knead.label + '」' : '');
       document.getElementById('cardModal').classList.add('show');
     });
   }
@@ -394,7 +465,11 @@
   function reset() {
     geo.attributes.position.array.set(basePos); geo.attributes.position.needsUpdate = true;
     geo.computeVertexNormals(); geo.computeBoundingSphere();
-    state.strokes = 0; state.jiggleT = 999; lastPersona = null; setFace('neutral'); syncShare();
+    state.strokes = 0; state.jiggleT = 999; lastPersona = null;
+    state.spSum = state.spCount = state.spMax = state.dents = state.pulls = 0; // 捏法统计归零
+    state.pressCount = state.lastPressT = state.gapSum = state.gapCount = 0;
+    setFace('neutral'); syncShare();
+    emit('reset', {});                                  // evolve 据此清空成形度/萌点
   }
 
   // ============ 接线 ============
@@ -416,10 +491,15 @@
   // 控制台调试/演示用：SS.mess() 随机捏一捏、SS.generate() 出卡片
   window.SS = {
     state: state,
-    mess: function (n) { n = n || 16; for (var k = 0; k < n; k++) { Input.xN = Math.random() * 1.2 - 0.6; Input.yN = Math.random() * 1.2 - 0.6; state.strokes++; deformAtPointer(1.0); } },
-    generate: showCard, share: shareCard, stl: exportSTL, reset: reset, features: computeFeatures,
+    // 走完整生命周期（press→deform→release），让捏法统计 / evolve 都被正常喂到
+    mess: function (n) { n = n || 16; for (var k = 0; k < n; k++) { Input.set(Math.random() * 1.2 - 0.6, Math.random() * 1.2 - 0.6); onPressStart(); onPressEnd(); } },
+    generate: showCard, share: shareCard, stl: exportSTL, reset: reset, features: computeFeatures, kneadStyle: kneadStyle,
+    mood: function () { return MOODS[state.mood]; }, ding: ding,
     // 输入 seam：外部 provider（手势/摄像头）驱动同一套形变 —— set 写归一化坐标，press/move/release 走捏的生命周期
-    input: Input, press: onPressStart, move: onPressMove, release: onPressEnd
+    input: Input, press: onPressStart, move: onPressMove, release: onPressEnd,
+    // 事件 seam：evolve.js 订阅形变/按压/松手/重置，驱动蜕变与反馈，互不侵入
+    on: on, onDeform: function (fn) { on('deform', fn); }, onPress: function (fn) { on('press', fn); },
+    onRelease: function (fn) { on('release', fn); }, onReset: function (fn) { on('reset', fn); }
   };
 
   // 启动

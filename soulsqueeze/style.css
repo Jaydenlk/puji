@@ -93,3 +93,67 @@ body{
 .gesture-cursor{position:absolute;width:46px;height:46px;border:3px solid #7fd1c1;border-radius:50%;background:rgba(127,209,193,.12);box-shadow:0 0 18px -2px #7fd1c1;pointer-events:none;display:none;z-index:6;transform:translate(-50%,-50%);transition:width .12s,height .12s,background .12s,box-shadow .12s}
 .gesture-cursor.show{display:block}
 .gesture-cursor.pinch{width:26px;height:26px;background:#7fd1c1;box-shadow:0 0 26px 2px #7fd1c1}
+
+/* 🐣 蜕变：成形度 + Q 版生物 + 爆浆 juice */
+/* 成形度进度条 */
+.ev-meter{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:9px;z-index:7;pointer-events:none;font-size:12px;color:var(--sub);background:rgba(10,9,16,.42);padding:5px 12px;border-radius:999px;backdrop-filter:blur(4px)}
+.ev-meter-label{white-space:nowrap;font-weight:600;transition:color .3s}
+.ev-meter-track{position:relative;width:150px;height:8px;border-radius:999px;background:#241f38}
+.ev-meter-fill{position:absolute;left:0;top:0;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#9b8cff,#7fd1c1);box-shadow:0 0 10px -2px #9b8cff;transition:width .18s ease-out}
+.ev-meter-track u{position:absolute;top:50%;width:2px;height:8px;margin-top:-4px;background:rgba(255,255,255,.22);border-radius:1px}
+.ev-meter.done .ev-meter-fill{background:linear-gradient(90deg,#ffd166,#ff9fc4);box-shadow:0 0 16px 0 #ffd166;animation:ev-meter-done 1.4s ease-in-out infinite}
+.ev-meter.done .ev-meter-label{color:#ffd166;font-weight:800}
+@keyframes ev-meter-done{50%{filter:brightness(1.3)}}
+
+/* Q 版生物（贴球 SVG 覆盖层，随 --sx/--sy 一起呼吸/Duang）*/
+.ev-creature{position:absolute;left:50%;top:50%;width:60px;height:60px;pointer-events:none;z-index:6;opacity:0;transition:opacity .35s;transform:translate(-50%,-50%) scaleX(var(--sx,1)) scaleY(var(--sy,1))}
+.ev-creature.show{opacity:1}
+.ev-creature svg{width:100%;height:100%;overflow:visible}
+.ev-eyes,.ev-mouth,.ev-ears,.ev-blush,.ev-sparkles{opacity:0;transform-box:fill-box;transform-origin:center;transform:scale(.3);transition:opacity .4s ease,transform .4s cubic-bezier(.2,.9,.3,1.4)}
+.ev-creature.t1 .ev-eyes,.ev-creature.t1 .ev-mouth{opacity:1;transform:scale(1)}
+.ev-creature.t2 .ev-ears{opacity:1;transform:scale(1)}
+.ev-creature.t3 .ev-blush{opacity:.75;transform:scale(1)}
+.ev-creature.t4 .ev-sparkles{opacity:1;transform:scale(1)}
+/* 眼睛三态（软引导按心情选）*/
+.ev-eye-open,.ev-eye-happy,.ev-eye-sleepy{display:none}
+.arch-eye-open .ev-eye-open{display:block}
+.arch-eye-happy .ev-eye-happy{display:block}
+.arch-eye-sleepy .ev-eye-sleepy{display:block}
+.ev-eye-happy,.ev-eye-sleepy{fill:none;stroke:#1c1730;stroke-width:3;stroke-linecap:round}
+/* 耳朵三态（在椭圆上做变换，与组的揭示动画解耦）*/
+.ev-ear{fill:var(--acc,#9b8cff);transform-box:fill-box;transform-origin:50% 100%;transition:transform .4s}
+.arch-ear-rabbit .ev-ear-l{transform:scaleY(1.25) rotate(-6deg)}
+.arch-ear-rabbit .ev-ear-r{transform:scaleY(1.25) rotate(6deg)}
+.arch-ear-round .ev-ear-l,.arch-ear-round .ev-ear-r{transform:scaleY(.82) scaleX(1.06)}
+.arch-ear-droop .ev-ear-l{transform:rotate(40deg)}
+.arch-ear-droop .ev-ear-r{transform:rotate(-40deg)}
+/* 嘴巴随表情切换 */
+.ev-m{display:none;fill:none;stroke:#1c1730;stroke-width:3;stroke-linecap:round}
+.ev-m-o{fill:#1c1730;stroke:none}
+.expr-smile .ev-m-smile{display:block}
+.expr-happy .ev-m-happy{display:block}
+.expr-squish .ev-m-squish{display:block}
+.expr-o .ev-m-o{display:block}
+.ev-blush{fill:#ff9ab0}
+.ev-sparkles path{fill:var(--acc,#ffd166);transform-box:fill-box;transform-origin:center;animation:ev-twinkle 1.6s ease-in-out infinite;animation-delay:var(--d,0s)}
+@keyframes ev-twinkle{0%,100%{opacity:.25;transform:scale(.7)}50%{opacity:1;transform:scale(1.1)}}
+.ev-creature.settled{animation:ev-bounce .6s cubic-bezier(.2,.8,.3,1.4)}
+@keyframes ev-bounce{0%,100%{transform:translate(-50%,-50%) scale(1)}30%{transform:translate(-50%,-58%) scale(1.09)}60%{transform:translate(-50%,-50%) scale(.96)}}
+
+/* 实时解读飘字 */
+.ev-caption{position:absolute;left:50%;bottom:64px;transform:translate(-50%,8px);max-width:80%;text-align:center;font-size:14px;color:var(--ink);background:rgba(28,24,46,.92);border:1px solid #2c2742;padding:8px 16px;border-radius:999px;pointer-events:none;opacity:0;transition:.28s;z-index:7;white-space:nowrap;box-shadow:0 10px 30px -12px #000}
+.ev-caption.show{opacity:1;transform:translate(-50%,0)}
+
+/* 爆浆粒子 + 光晕 */
+.ev-particle{position:absolute;width:var(--sz);height:var(--sz);border-radius:50%;pointer-events:none;transform:translate(-50%,-50%);opacity:.92;z-index:5;animation:ev-pop .5s ease-out forwards}
+@keyframes ev-pop{to{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.2);opacity:0}}
+.ev-glow{position:absolute;width:120px;height:120px;border-radius:50%;pointer-events:none;z-index:4;opacity:.55;transform:translate(-50%,-50%) scale(.4);animation:ev-glow .42s ease-out forwards;mix-blend-mode:screen}
+@keyframes ev-glow{to{transform:translate(-50%,-50%) scale(1.6);opacity:0}}
+
+/* 成形高潮：脉冲「生成设定集」按钮 */
+.btn.ev-pulse{animation:ev-pulse 1.1s ease-in-out infinite}
+@keyframes ev-pulse{0%,100%{box-shadow:0 10px 26px -10px #7c6cff}50%{box-shadow:0 0 0 4px rgba(255,209,102,.35),0 10px 26px -10px #ffd166}}
+
+@media (prefers-reduced-motion: reduce){
+  .ev-sparkles path,.ev-creature.settled,.btn.ev-pulse,.ev-meter.done .ev-meter-fill{animation:none!important}
+}
