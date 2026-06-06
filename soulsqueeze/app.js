@@ -64,11 +64,21 @@
   var geo = new THREE.SphereGeometry(state.R, 96, 64);
   var basePos = Float32Array.from(geo.attributes.position.array); // 原始位置：reset / 特征计算用
   var material = new THREE.MeshPhysicalMaterial({
-    color: MOODS[state.mood].color, roughness: 0.28, metalness: 0.0,
-    clearcoat: 1.0, clearcoatRoughness: 0.18, transparent: true, opacity: 0.96
+    color: 0xffffff, vertexColors: true, roughness: 0.32, metalness: 0.0,
+    clearcoat: 0.55, clearcoatRoughness: 0.28, transparent: true, opacity: 0.96  // clearcoat 调低：让多巴胺涂鸦高饱和显色，仍保留果冻光泽
   });
   var ball = new THREE.Mesh(geo, material);
   scene.add(ball);
+  // 🎨 顶点色：材质 color=白，球面颜色全来自顶点色（初始=心情色）。painted 标记被画过的顶点 → 换心情不抹掉涂鸦。
+  var COL = new THREE.Color(), painted = new Uint8Array(geo.attributes.position.count);
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3));
+  function fillMood() {
+    COL.setHex(MOODS[state.mood].color).convertSRGBToLinear();   // 顶点色以线性存储（outputEncoding=sRGB 会再编码），避免双重 sRGB 发灰/偏色
+    var c = geo.attributes.color;
+    for (var i = 0; i < c.count; i++) if (!painted[i]) c.setXYZ(i, COL.r, COL.g, COL.b);
+    c.needsUpdate = true;
+  }
+  fillMood();
 
   // ============ ④ 输入层抽象（现在=鼠标；以后换摄像头只改这里）============
   // 关键 seam：下游只读 Input.xN/yN/active/speed，绝不碰原始事件 —— 接 MediaPipe 时只加一个 provider
@@ -134,40 +144,73 @@
   function onPressEnd() { endTouch(Input.speed); }
 
   // 形变：命中点附近沿径向推进/拉出，累积不可逆，并夹住防穿心翻面（保证可打印）
-  var MINR = 0.45, MAXR = 1.55, normalsDirty = false;
+  var MINR = 0.45, MAXR = 1.55, normalsDirty = false, _smIdx = [], _smD = [];  // _sm*: 磨圆复用缓冲，避免每帧分配数组
   // 在指定 NDC 点形变（显式坐标/速度/模式）→ 鼠标与每只手共用，双手可同时各捏一个点
+  var paintCol = new THREE.Color(0xff2e88).convertSRGBToLinear();  // 🎨 当前画笔色（线性存储，见 fillMood 注释）
+  // 在指定 NDC 点作用（坐标/速度/工具）→ 鼠标与每只手共用。dent/pull/carve 改几何；smooth 磨圆；paint 只改顶点色。
   function deformAt(xN, yN, strength, speed, mode) {
-    if (now() < state.frozenUntil) return;              // ✊ 握拳冷却：临时冻结形变判定，防误伤
+    if (now() < state.frozenUntil) return;              // ✊ 握拳冷却：临时冻结判定，防误伤
     ndc.set(xN, yN);
     raycaster.setFromCamera(ndc, camera);
     var hits = raycaster.intersectObject(ball, false);
     if (!hits.length) return;
     var hit = hits[0].point.clone();
     ball.worldToLocal(hit);
-    // 🔪 刻刀：影响半径强缩到 40% + 单帧位移加大 → 在圆润底座上切出窄而深的刻痕（向内，夹紧保证可打印）
-    var carve = (mode === 'carve');
-    var infl = (carve ? 0.2 : 0.5) * state.R, inflSq = infl * infl;
-    var step = (carve ? 0.05 : 0.022) * state.R * strength * (mode === 'pull' ? -1 : 1); // dent/carve 向内
-    var minR = (carve ? 0.34 : MINR) * state.R;         // 刻刀可切更深（仍 > 0 防穿心，STL 安全）
+    if (mode === 'paint') { paintAt(hit); emit('deform', { xN: xN, yN: yN, speed: speed, mode: mode, strength: strength }); return; }
     var pos = geo.attributes.position;
-    for (var i = 0; i < pos.count; i++) {
-      tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
-      var d2 = tmp.distanceToSquared(hit);
-      if (d2 >= inflSq) continue;                       // 平方比较，被跳过的多数顶点省一次 sqrt
-      var falloff = 0.5 * (Math.cos(Math.PI * Math.sqrt(d2) / infl) + 1);
-      var len = tmp.length() || 1e-6;
-      var nl = Math.max(minR, Math.min(MAXR, len - step * falloff));
-      tmp.multiplyScalar(nl / len);
-      pos.setXYZ(i, tmp.x, tmp.y, tmp.z);
+    var smooth = (mode === 'smooth'), carve = (mode === 'carve');
+    var infl = (smooth ? 0.16 : carve ? 0.2 : 0.5) * state.R, inflSq = infl * infl;
+    if (smooth) {
+      // 🫧 磨圆/抛光：小半径内把顶点半径拉向局部均值 → 削平尖锐处（细小处磨光滑，不破坏圆润底座）
+      _smIdx.length = 0; _smD.length = 0; var sum = 0;     // 复用缓冲，避免每帧 new 数组（GC）
+      for (var i = 0; i < pos.count; i++) {
+        tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+        var d2 = tmp.distanceToSquared(hit); if (d2 >= inflSq) continue;
+        sum += (tmp.length() || 1e-6); _smIdx.push(i); _smD.push(d2);
+      }
+      if (_smIdx.length) {
+        var mean = sum / _smIdx.length, amt = 0.6 * strength;
+        for (var k = 0; k < _smIdx.length; k++) {
+          var j = _smIdx[k]; tmp.set(pos.getX(j), pos.getY(j), pos.getZ(j));
+          var len = tmp.length() || 1e-6, fo = 0.5 * (Math.cos(Math.PI * Math.sqrt(_smD[k]) / infl) + 1);
+          var nl = Math.max(MINR, Math.min(MAXR, len + (mean - len) * fo * amt));
+          tmp.multiplyScalar(nl / len); pos.setXYZ(j, tmp.x, tmp.y, tmp.z);
+        }
+      }
+    } else {
+      // 📥戳 / 📤拉 / 🔪刻刀：沿径向收缩/突出；刻刀半径更小、位移更大、可切更深
+      var step = (carve ? 0.05 : 0.022) * state.R * strength * (mode === 'pull' ? -1 : 1);
+      var minR = carve ? 0.34 : MINR;                   // 刻刀可切更深（仍 > 0 防穿心，STL 安全）
+      for (var n = 0; n < pos.count; n++) {
+        tmp.set(pos.getX(n), pos.getY(n), pos.getZ(n));
+        var d2b = tmp.distanceToSquared(hit); if (d2b >= inflSq) continue;
+        var falloff = 0.5 * (Math.cos(Math.PI * Math.sqrt(d2b) / infl) + 1);
+        var len2 = tmp.length() || 1e-6;
+        var nl2 = Math.max(minR, Math.min(MAXR, len2 - step * falloff));
+        tmp.multiplyScalar(nl2 / len2); pos.setXYZ(n, tmp.x, tmp.y, tmp.z);
+      }
     }
     pos.needsUpdate = true;
     geo.computeBoundingSphere();                        // 包围球随时新鲜（raycast 依赖）；法线重算节流到每帧
     normalsDirty = true;
-    // 捏法统计（仅真正命中形变时累积）→ kneadStyle() 逆向「你怎么捏」
     state.spSum += speed; state.spCount++; if (speed > state.spMax) state.spMax = speed;
-    if (mode === 'pull') state.pulls++; else state.dents++;
+    if (mode === 'pull') state.pulls++; else state.dents++;  // carve/smooth 记为 dent 类（向内/塑形）
     playSquish(speed);
     emit('deform', { xN: xN, yN: yN, speed: speed, mode: mode, strength: strength });
+  }
+  // 🎨 顶点着色：命中区域内把顶点色软刷向 paintCol（不动几何，STL 仍兼容）
+  function paintAt(hit) {
+    var pos = geo.attributes.position, col = geo.attributes.color, infl = 0.42 * state.R, inflSq = infl * infl;
+    for (var i = 0; i < pos.count; i++) {
+      tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+      var d2 = tmp.distanceToSquared(hit); if (d2 >= inflSq) continue;
+      var fo = 0.5 * (Math.cos(Math.PI * Math.sqrt(d2) / infl) + 1) * 0.8;
+      col.setXYZ(i, col.getX(i) + (paintCol.r - col.getX(i)) * fo,
+                    col.getY(i) + (paintCol.g - col.getY(i)) * fo,
+                    col.getZ(i) + (paintCol.b - col.getZ(i)) * fo);
+      painted[i] = 1;
+    }
+    col.needsUpdate = true;
   }
   function deformAtPointer(strength) { deformAt(Input.xN, Input.yN, strength, Input.speed, state.mode); }
   // 外部 provider 连续驱动一个捏点（手势每帧、每只手各调一次）——独立于 press/release 生命周期
@@ -475,7 +518,7 @@
       b.onclick = function () {
         state.mood = k;
         Array.prototype.forEach.call(bar.children, function (c) { c.classList.remove('on'); });
-        b.classList.add('on'); material.color.setHex(MOODS[k].color);
+        b.classList.add('on'); fillMood();               // 顶点色重铺到新心情（已涂鸦的保留）
       };
       bar.appendChild(b);
     });
@@ -483,6 +526,7 @@
   function reset() {
     geo.attributes.position.array.set(basePos); geo.attributes.position.needsUpdate = true;
     geo.computeVertexNormals(); geo.computeBoundingSphere();
+    painted.fill(0); fillMood();                          // 🎨 颜色复位到心情色，清空涂鸦
     state.strokes = 0; state.jiggleT = 999; lastPersona = null;
     state.spSum = state.spCount = state.spMax = state.dents = state.pulls = 0; // 捏法统计归零
     state.pressCount = state.lastPressT = state.gapSum = state.gapCount = 0;
@@ -492,26 +536,43 @@
     emit('reset', {});                                  // evolve 据此清空成形度/萌点
   }
 
-  // ============ 工具盘 / 全息 HUD / 手势响应 ============
-  // 工具模型：state.mode 持「工具身份」（dent/pull/carve）；pull 反转位移方向，carve 半径更小、切更深。
-  // （🎨 画笔=下一批：着色不动几何，会作为独立工具加入，不与方向耦合。）
-  var TOOL_LABEL = { dent: '戳模式 📥', pull: '拉模式 📤', carve: '刻刀 🔪' };
+  // ============ 工具盘 / 调色板 / 全息 HUD / 手势响应 ============
+  // 工具模型：state.mode 持「工具身份」。dent/pull/carve/smooth 改几何（pull 反向、carve 窄深、smooth 磨圆）；
+  // paint 只改顶点色、不动几何。🖐 张掌在「戳→拉→刻刀」三件塑形工具间循环（磨圆/画笔靠按钮选）。
+  var TOOL_LABEL = { dent: '戳 📥', pull: '拉 📤', carve: '刻刀 🔪', smooth: '磨圆 🫧', paint: '画笔 🎨' };
+  var CYCLE = ['dent', 'pull', 'carve'];                 // 🖐 张掌循环顺序
   var hudEl = document.createElement('div'); hudEl.id = 'hud'; hudEl.className = 'hud'; stage.appendChild(hudEl);
   function showHud(text) {                               // 屏幕中央弹一行全息字，自动淡出
     hudEl.textContent = text; hudEl.classList.add('show');
     clearTimeout(showHud._t); showHud._t = setTimeout(function () { hudEl.classList.remove('show'); }, 1100);
   }
-  function setTool(tool, announce) {                     // 选工具：state.mode + 工具条高亮（announce 时弹 HUD）
+  // 🎨 调色板（多巴胺色，选画笔时显示）
+  var DOPA = ['#ff2e88', '#ff7a00', '#ffe600', '#3ddc4a', '#00e5ff', '#7b6cff', '#ff5ec4', '#ffffff'];
+  var palette = document.createElement('div'); palette.id = 'palette'; palette.className = 'palette';
+  DOPA.forEach(function (hex, i) {
+    var s = document.createElement('button'); s.className = 'swatch' + (i === 0 ? ' on' : '');
+    s.style.background = hex; s.setAttribute('data-hex', hex);
+    s.onclick = function () { setPaint(hex); };
+    palette.appendChild(s);
+  });
+  stage.appendChild(palette);
+  function setPaint(hex) {
+    paintCol.set(hex).convertSRGBToLinear();
+    Array.prototype.forEach.call(palette.children, function (b) { b.classList.toggle('on', b.getAttribute('data-hex') === hex); });
+  }
+  function setTool(tool, announce) {                     // 选工具：state.mode + 工具条高亮 + 光标形态 + 画笔时露调色板
     if (!TOOL_LABEL[tool]) return;
     state.mode = tool;
     Array.prototype.forEach.call(document.querySelectorAll('.tool-chip'), function (b) {
       b.classList.toggle('on', b.getAttribute('data-tool') === tool);
     });
+    stage.setAttribute('data-tool', tool);               // 驱动光标形态（刻刀 → 小刀图案）
+    palette.classList.toggle('show', tool === 'paint');
     if (announce) showHud('已切换至：' + TOOL_LABEL[tool]);
   }
-  function toggleMode() {                                // 🖐 张掌：在 戳/拉 之间切（刻刀态也回到戳/拉）
-    var next = state.mode === 'pull' ? 'dent' : 'pull';
-    setTool(next, false); showHud('已手势切换至：' + (next === 'pull' ? '拉模式 📤' : '戳模式 📥'));
+  function toggleMode() {                                // 🖐 张掌：戳 → 拉 → 刻刀 循环（磨圆/画笔态 → 回到戳）
+    var next = CYCLE[(CYCLE.indexOf(state.mode) + 1) % CYCLE.length];
+    setTool(next, false); showHud('已手势切换至：' + TOOL_LABEL[next]);
   }
   function freeze(ms) { state.frozenUntil = now() + (ms || 300); }   // ✊ 握拳：冻结形变（防误触冷却）
 
@@ -545,7 +606,9 @@
     // 多触点 seam（双手）：begin/end 管一只手的按下/松开，kneadAt 每帧驱动该手的捏点（独立于单指针 press/move/release）
     begin: beginTouch, end: endTouch, kneadAt: kneadAt,
     // 手势词汇响应：🖐张掌切模式 / ✊握拳冻结 / 选工具（戳/拉/刻刀）
-    toggleMode: toggleMode, freeze: freeze, setTool: setTool,
+    toggleMode: toggleMode, freeze: freeze, setTool: setTool, setPaint: setPaint,
+    // 调试/E2E：查涂鸦顶点数 / 某顶点颜色 / 顶点总数
+    _dbg: { painted: function () { var n = 0; for (var i = 0; i < painted.length; i++) n += painted[i]; return n; }, colorAt: function (i) { var c = geo.attributes.color; return [+c.getX(i).toFixed(2), +c.getY(i).toFixed(2), +c.getZ(i).toFixed(2)]; }, nverts: function () { return geo.attributes.position.count; } },
     // 事件 seam：evolve.js 订阅形变/按压/松手/重置，驱动蜕变与反馈，互不侵入
     on: on, onDeform: function (fn) { on('deform', fn); }, onPress: function (fn) { on('press', fn); },
     onRelease: function (fn) { on('release', fn); }, onReset: function (fn) { on('reset', fn); }
