@@ -379,26 +379,93 @@
     return { avgSpeed: +avg.toFixed(1), maxSpeed: +state.spMax.toFixed(1), pullRatio: +pullRatio.toFixed(2), pressCount: state.pressCount, label: label, vibe: vibe };
   }
 
+  // ============ 形象快照：把「WebGL 球体 + 萌点 SVG 覆盖层(眼/耳/腮红/嘴/星光)」合成为一张正方 PNG ============
+  // 旧版痛点：① 只截 renderer.domElement（裸球、没脸——萌点是叠在 DOM 上的独立 SVG 层，没被截进去）；
+  //          ② 把宽画布(如 1146×825)整帧硬塞进 720² → 圆球被横向压扁成竖蛋。
+  // 方案：以 ballScreen 为基准做「正方裁剪」(方→方，不拉伸)，再把当前 #ev-creature 的 SVG
+  //      （内联计算样式 → 当前表情/层级/耳朵忠实还原）按同一坐标系叠加上去 → 真·当前形象。
+  var EVSVG_VB = { x: -18, y: -24, w: 136, h: 136 };         // 比 0..100 视框外扩：容纳被 overflow:visible 画到框外的耳尖/星光
+  // 覆盖层离球心的最大半边距(单位 r)：直接由 EVSVG_VB 派生（=74/50=1.48）→ viewBox 一改，裁剪边长自动跟随，不和魔法数失同步
+  var EVSVG_HALF = Math.max(50 - EVSVG_VB.x, EVSVG_VB.x + EVSVG_VB.w - 50, 50 - EVSVG_VB.y, EVSVG_VB.y + EVSVG_VB.h - 50) / 50;
+  function snapshotSVG() {                                    // 序列化萌点 SVG（把 CSS 计算样式内联进去 → 当作 <img> 光栅化时表情/可见性一致）
+    var src = document.querySelector('#ev-creature svg');
+    if (!src) return null;
+    var PROPS = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'display', 'visibility', 'transform', 'transform-origin', 'transform-box'];
+    function inline(s, d) {
+      var cs = getComputedStyle(s), out = '';
+      for (var k = 0; k < PROPS.length; k++) { var v = cs.getPropertyValue(PROPS[k]); if (v) out += PROPS[k] + ':' + v + ';'; }
+      d.setAttribute('style', out);
+    }
+    var clone = src.cloneNode(true);
+    inline(src, clone);
+    var ss = src.querySelectorAll('*'), ds = clone.querySelectorAll('*');
+    for (var i = 0; i < ss.length; i++) inline(ss[i], ds[i]);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('viewBox', EVSVG_VB.x + ' ' + EVSVG_VB.y + ' ' + EVSVG_VB.w + ' ' + EVSVG_VB.h);
+    clone.setAttribute('width', EVSVG_VB.w); clone.setAttribute('height', EVSVG_VB.h);
+    try { return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone)); }
+    catch (e) { return null; }
+  }
+  function captureCreature() {                                // → Promise<dataURL>：当前形象的正方快照（球+脸/耳）
+    return new Promise(function (resolve) {
+      var cv = renderer.domElement;
+      var b = state.ballScreen, OUT = 720;
+      var fallback = function () { try { return cv.toDataURL('image/png'); } catch (e) { return null; } };
+      if (!b || !(b.r > 0)) { renderer.render(scene, camera); resolve(fallback()); return; } // 拿不到球度量时退回旧行为，不崩
+      var r = b.r, rFull = r * ((state.shapeExtent || 1) / (state.faceR || 1));
+      var half = Math.max(rFull, EVSVG_HALF * r) * 1.12, Sq = half * 2; // 裁剪边长：同时容下 3D 耳(rFull) 与 SVG 覆盖层(EVSVG_HALF·r)
+      var pr = (cv.width / stage.clientWidth) || 1;          // 渲染像素比：CSS px → canvas px
+      var oc = document.createElement('canvas'); oc.width = OUT; oc.height = OUT;
+      var octx = oc.getContext('2d');
+      var savedScale = ball.scale.clone();                   // 快照取「静止位姿」：临时抹掉呼吸/Duang 缩放，让球与(不带缩放的)萌点覆盖层同源对齐(=ballScreen 基准半径)
+      ball.scale.set(1, 1, 1); renderer.render(scene, camera);
+      octx.drawImage(cv, (b.cx - half) * pr, (b.cy - half) * pr, Sq * pr, Sq * pr, 0, 0, OUT, OUT); // 方→方裁剪，球不变形
+      ball.scale.copy(savedScale);                           // 立即恢复，下一帧 animate() 也会重设，无可见闪烁
+      var done = function () { try { resolve(oc.toDataURL('image/png')); } catch (e) { resolve(fallback()); } };
+      var url = document.getElementById('ev-creature').classList.contains('show') ? snapshotSVG() : null;
+      if (url) {
+        var im = new Image();
+        im.onload = function () {
+          var k = OUT / Sq, u = (2 * r) / 100;               // u：每个 SVG 单位 → CSS px（覆盖层框=2r 对应 100 单位）
+          var left = (b.cx - r) + EVSVG_VB.x * u, top = (b.cy - r) + EVSVG_VB.y * u;  // 外扩视框在屏幕上的左上角
+          octx.drawImage(im, (left - (b.cx - half)) * k, (top - (b.cy - half)) * k, EVSVG_VB.w * u * k, EVSVG_VB.h * u * k);
+          done();
+        };
+        im.onerror = done; im.src = url;
+      } else {                                                // tier0 兜底：还没长出萌点时，把当前文字脸贴到球心
+        var f = document.getElementById('face');
+        if (f && f.textContent) {
+          octx.fillStyle = getComputedStyle(f).color || '#403a33';
+          octx.textAlign = 'center'; octx.textBaseline = 'middle';
+          octx.font = '700 ' + Math.round(OUT * 0.17) + 'px system-ui,sans-serif';
+          octx.fillText(f.textContent, OUT / 2, OUT * 0.47);
+        }
+        done();
+      }
+    });
+  }
+
   // ============ ① AI 设定集（离线生成 + 真·视觉 AI 钩子）============
   function generatePersona() {
     var f = computeFeatures();
-    var image = renderer.domElement.toDataURL('image/png');
-    state.lastImage = image;
-    var cfg = window.SOULSQUEEZE_CONFIG || {};
-    var p;
-    if (cfg.aiEndpoint) {
-      // 真·能看图的 AI：把截图+特征发给你的后端中转（避免浏览器直连泄露 key / CORS）
-      p = fetch(cfg.aiEndpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mood: state.mood, features: f, image: image })
-      }).then(function (r) { return r.json(); })
-        .then(function (d) { return d && d.name ? d : offlinePersona(f); })
-        .catch(function (e) { console.warn('AI endpoint 失败，回退离线生成', e); return offlinePersona(f); });
-    } else {
-      p = Promise.resolve(offlinePersona(f));
-    }
-    // _features 在唯一出口统一附加，任何返回路径都不会漏（showCard 依赖 p._features）
-    return p.then(function (persona) { persona._features = f; return persona; });
+    return captureCreature().then(function (image) {
+      state.lastImage = image;                               // 现在是「球+萌点覆盖层」合成的正方图（含脸/耳，喂 AI 也用这张）
+      var cfg = window.SOULSQUEEZE_CONFIG || {};
+      var p;
+      if (cfg.aiEndpoint) {
+        // 真·能看图的 AI：把截图+特征发给你的后端中转（避免浏览器直连泄露 key / CORS）
+        p = fetch(cfg.aiEndpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mood: state.mood, features: f, image: image })
+        }).then(function (r) { return r.json(); })
+          .then(function (d) { return d && d.name ? d : offlinePersona(f); })
+          .catch(function (e) { console.warn('AI endpoint 失败，回退离线生成', e); return offlinePersona(f); });
+      } else {
+        p = Promise.resolve(offlinePersona(f));
+      }
+      // _features 在唯一出口统一附加，任何返回路径都不会漏（showCard 依赖 p._features）
+      return p.then(function (persona) { persona._features = f; return persona; });
+    });
   }
 
   function offlinePersona(f) {
@@ -441,6 +508,8 @@
     generatePersona().then(function (p) {
       btn.disabled = false; btn.textContent = '生成设定集';
       lastPersona = p; syncShare();
+      var ci = document.getElementById('cardShape');         // 设定集首图：把你刚刚捏出的「当前形象」摆上去
+      if (ci) { if (state.lastImage) { ci.src = state.lastImage; ci.style.display = ''; } else { ci.style.display = 'none'; } }
       document.getElementById('cardName').textContent = p.name;
       var ul = document.getElementById('cardIngredients'); ul.innerHTML = '';
       p.ingredients.forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
