@@ -17,10 +17,7 @@
 ## 🚀 本地快速启动
 需要本机有 **Python 3**（用来起本地静态服务器；摄像头手势必须经 `localhost` 安全上下文，不能直接双击 html）。
 
-**Windows（PowerShell）：**
-```powershell
-./start.ps1
-```
+**Windows：直接双击 `start.bat`** 最省事（也可在 PowerShell 里跑 `./start.ps1`）。
 
 **macOS / Linux：**
 ```bash
