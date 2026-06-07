@@ -18,3 +18,10 @@ dist/
 .DS_Store
 Thumbs.db
 *.log
+
+# 本地产物（不进仓库；要单独发布宣传页可另行处理）
+/*.png
+/*.zip
+/000/
+/soulsqueeze-site/
+/噗叽*-prompt.md
